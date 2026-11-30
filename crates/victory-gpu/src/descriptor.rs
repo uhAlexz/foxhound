@@ -1296,14 +1296,40 @@ struct Views {
 /// table is looked up here, on several recording threads at once in the
 /// world. Readers share it; only a view not seen before (a new table entry
 /// or shape) and a released resource take it alone.
-static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
+const EMPTY_VIEWS: Views = Views {
     list: Vec::new(),
     index: std::collections::BTreeMap::new(),
     by_resource: std::collections::BTreeMap::new(),
     free: Vec::new(),
     shapes: Vec::new(),
     shape_index: std::collections::BTreeMap::new(),
-});
+};
+static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(EMPTY_VIEWS);
+const VIEW_SHARD_BITS: u32 = 4;
+const VIEW_SHARDS: usize = 1 << VIEW_SHARD_BITS;
+static OTHER_VIEWS: [std::sync::RwLock<Views>; VIEW_SHARDS - 1] =
+    [const { std::sync::RwLock::new(EMPTY_VIEWS) }; VIEW_SHARDS - 1];
+
+/// `VICTORY_VIEW_SHARDS=1`: spread resource views across separately locked
+/// tables. The low bits of an entry's record index identify its shard.
+fn view_shards() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_VIEW_SHARDS"))
+}
+
+fn view_table(shard: usize) -> &'static std::sync::RwLock<Views> {
+    if shard == 0 { &VIEWS } else { &OTHER_VIEWS[shard - 1] }
+}
+
+fn resource_shard(resource: usize) -> usize {
+    if resource == 0 {
+        return 0;
+    }
+    let hash = std::hash::BuildHasher::hash_one(&*VIEW_HASH, resource);
+    1 + hash as usize % (VIEW_SHARDS - 1)
+}
+
+static VIEW_HASH: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
@@ -1507,8 +1533,8 @@ fn words_for(view: View) -> [u32; 2] {
                 let (shape, address) = shape_of(*unordered, resource, desc);
                 if address >> PLACED_ADDRESS_BITS == 0 {
                     // Nearly every placed view has a shape seen before.
-                    let known = views_read().shape_index.get(&shape).copied();
-                    let shape = known.or_else(|| views_write().shape(shape));
+                    let known = views_read(0).shape_index.get(&shape).copied();
+                    let shape = known.or_else(|| views_write(0).shape(shape));
                     if let Some(shape) = shape {
                         NAMED_WHOLE[1].fetch_add(1, Relaxed);
                         return placed_words(shape, address);
@@ -1518,33 +1544,43 @@ fn words_for(view: View) -> [u32; 2] {
             _ => {}
         }
     }
-    // A view written before keeps its entry and generation.
-    if let Some(words) = views_read().entry_of(&view) {
-        return words;
-    }
-    views_write().entry(view)
+    entry_words(view, view_shards())
 }
 
-fn views_read() -> std::sync::RwLockReadGuard<'static, Views> {
-    match VIEWS.try_read() {
+fn entry_words(view: View, sharded: bool) -> [u32; 2] {
+    let shard = if sharded { resource_shard(view.resources()[0]) } else { 0 };
+    let known = views_read(shard).entry_of(&view);
+    let [i, generation] = known.unwrap_or_else(|| views_write(shard).entry(view));
+    if sharded {
+        assert!(i <= u32::MAX >> VIEW_SHARD_BITS, "too many descriptor views");
+        [(i << VIEW_SHARD_BITS) | shard as u32, generation]
+    } else {
+        [i, generation]
+    }
+}
+
+fn views_read(shard: usize) -> std::sync::RwLockReadGuard<'static, Views> {
+    let table = view_table(shard);
+    match table.try_read() {
         Ok(views) => views,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
             let started = std::time::Instant::now();
-            let views = VIEWS.read().unwrap_or_else(|e| e.into_inner());
+            let views = table.read().unwrap_or_else(|e| e.into_inner());
             waited(1, started);
             views
         }
     }
 }
 
-fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
-    match VIEWS.try_write() {
+fn views_write(shard: usize) -> std::sync::RwLockWriteGuard<'static, Views> {
+    let table = view_table(shard);
+    match table.try_write() {
         Ok(views) => views,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
             let started = std::time::Instant::now();
-            let views = VIEWS.write().unwrap_or_else(|e| e.into_inner());
+            let views = table.write().unwrap_or_else(|e| e.into_inner());
             waited(1, started);
             views
         }
@@ -1562,30 +1598,29 @@ fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) fn views_kept() -> [u64; 8] {
     use std::sync::atomic::Ordering::Relaxed;
-    let views = views_read();
     let each = size_of::<(View, u32)>() as u64;
     let shape = size_of::<Shape>() as u64;
-    let (mut constants, mut placed) = (0, 0);
-    for (view, _) in &views.list {
-        match view {
-            View::Constant(..) => constants += 1,
-            View::Placed(..) => placed += 1,
-            _ => {}
-        }
-    }
-    [
-        views.list.len() as u64,
-        views.free.len() as u64,
-        views.list.capacity() as u64 * each
+    let mut kept = [0; 8];
+    for shard in 0..if view_shards() { VIEW_SHARDS } else { 1 } {
+        let views = views_read(shard);
+        kept[0] += views.list.len() as u64;
+        kept[1] += views.free.len() as u64;
+        kept[2] += views.list.capacity() as u64 * each
             + views.index.len() as u64 * each * 3 / 2
             + views.shapes.capacity() as u64 * shape
-            + views.shape_index.len() as u64 * shape * 3 / 2,
-        constants,
-        placed,
-        views.shapes.len() as u64,
-        NAMED_WHOLE[0].load(Relaxed),
-        NAMED_WHOLE[1].load(Relaxed),
-    ]
+            + views.shape_index.len() as u64 * shape * 3 / 2;
+        for (view, _) in &views.list {
+            match view {
+                View::Constant(..) => kept[3] += 1,
+                View::Placed(..) => kept[4] += 1,
+                _ => {}
+            }
+        }
+        kept[5] += views.shapes.len() as u64;
+    }
+    kept[6] = NAMED_WHOLE[0].load(Relaxed);
+    kept[7] = NAMED_WHOLE[1].load(Relaxed);
+    kept
 }
 
 impl View {
@@ -1745,7 +1780,16 @@ pub(crate) fn forget(resource: usize) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&resource);
-    let mut views = views_write();
+    forget_in(resource, view_shards());
+}
+
+fn forget_in(resource: usize, sharded: bool) {
+    for shard in 0..if sharded { VIEW_SHARDS } else { 1 } {
+        forget_views(&mut views_write(shard), resource);
+    }
+}
+
+fn forget_views(views: &mut Views, resource: usize) {
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
@@ -1769,15 +1813,22 @@ pub(crate) fn forget(resource: usize) {
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
-        0 => {
-            let views = views_read();
-            let (view, current) = views.list.get(i as usize)?;
-            (*current == generation).then(|| view.clone())
-        }
+        0 => entry_at(i, generation, view_shards()),
         CONSTANT => Some(constant_of(i, generation)),
-        PLACED => views_read().placed_of(i, generation),
+        PLACED => views_read(0).placed_of(i, generation),
         _ => None,
     }
+}
+
+fn entry_at(i: u32, generation: u32, sharded: bool) -> Option<View> {
+    let (shard, local) = if sharded {
+        (i as usize & (VIEW_SHARDS - 1), (i >> VIEW_SHARD_BITS) as usize)
+    } else {
+        (0, i as usize)
+    };
+    let views = views_read(shard);
+    let (view, current) = views.list.get(local)?;
+    (*current == generation).then(|| view.clone())
 }
 
 /// The words of the record at `handle`, if they are a view's.
@@ -2315,6 +2366,33 @@ mod tests {
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1000, 512));
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1100, 256));
         assert_ne!(constant_words(0x1000, 1 << 14), constant_words(0x1000, 64));
+    }
+
+    #[test]
+    fn sharded_records_forget_a_counter_across_shards_without_reviving_old_records() {
+        let counter = usize::MAX;
+        let first = counter - 1;
+        let second = (1..).map(|n| first - n).find(|&r| resource_shard(r) != resource_shard(first)).unwrap();
+        let a = View::Unordered(first, counter, None);
+        let b = View::Unordered(second, counter, None);
+        let [ai, ag] = entry_words(a.clone(), true);
+        let [bi, bg] = entry_words(b.clone(), true);
+        assert_ne!(ai % VIEW_SHARDS as u32, bi % VIEW_SHARDS as u32);
+        assert_eq!(entry_words(a.clone(), true), [ai, ag]);
+        assert_eq!(entry_at(ai, ag, true), Some(a));
+        assert_eq!(entry_at(bi, bg, true), Some(b));
+
+        forget_in(counter, true);
+        assert_eq!(entry_at(ai, ag, true), None);
+        assert_eq!(entry_at(bi, bg, true), None);
+
+        let replacement = View::Shader(first, None);
+        let [i, generation] = entry_words(replacement.clone(), true);
+        assert_eq!(i % VIEW_SHARDS as u32, ai % VIEW_SHARDS as u32);
+        assert_eq!(entry_at(ai, ag, true), None);
+        assert_eq!(entry_at(i, generation, true), Some(replacement));
+        forget_in(first, true);
+        assert_eq!(entry_at(i, generation, true), None);
     }
 
     /// The leak of run 65: a title that writes constant buffer views and
