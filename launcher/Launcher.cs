@@ -536,6 +536,10 @@ namespace Foxhound
                     new string[] { "off", "reuse" },
                     new string[] { "Look up each pipeline (tested)", "Reuse the pipeline found (experimental)" },
                     "Reuse: within one indirect draw, the pipeline already found is used again instead of being looked up each time. Untested; if models look wrong, set it back."),
+                new Opt("ownership", "RAM/VRAM ownership", false, "copies",
+                    new string[] { "copies", "probe", "windows" },
+                    new string[] { "Copy on both sides (tested)", "Check what can stay in RAM only (log only)", "Address windows in RAM only (experimental)" },
+                    "Check: once at start and again at 30 s and 150 s, the log says whether this PC's driver lets the GPU read the game's own memory and how much of it qualifies; nothing else changes. RAM only: address windows over the game's private memory are read by the GPU where they are, instead of being copied into GPU memory kept in PC RAM. Untested; if the picture breaks or the game stops, set it back."),
                 new Opt("replaced", "Replaced texture copies", false, "keep",
                     new string[] { "keep", "letgo" },
                     new string[] { "Keep (tested)", "Let go once idle (experimental)" },
@@ -658,6 +662,9 @@ namespace Foxhound
             if (s.Get("refreshfilter", "off") == "on") env["VICTORY_REFRESH_FILTER"] = "1";
             if (s.Get("viewshards", "one") == "shards") env["VICTORY_VIEW_SHARDS"] = "1";
             if (s.Get("pipereuse", "off") == "reuse") env["VICTORY_INDIRECT_PIPELINE_REUSE"] = "1";
+            string ownership = s.Get("ownership", "copies");
+            if (ownership != "copies") env["VICTORY_INPLACE_PROBE"] = "1";
+            if (ownership == "windows") env["VICTORY_INPLACE"] = "1";
             if (s.Get("commitcap", "off") == "20gb") env["VICTORY_COMMIT_CAP_MB"] = "20480";
             if (s.Get("brake", "on") == "on") env["VICTORY_COMMIT_BRAKE_MB"] = "1024";
             if (s.Get("copyback", "all") == "gpuonly") env["VICTORY_GPU_ONLY_MB"] = "4";
@@ -1239,6 +1246,7 @@ namespace Foxhound
                 case "refreshfilter": description = "Choose whether to skip spans known to be clean."; return;
                 case "viewshards": description = "Choose how descriptor view lookups are shared."; return;
                 case "pipereuse": description = "Choose whether indirect draws reuse a resolved pipeline."; return;
+                case "ownership": description = "Choose which game memory the GPU reads in place."; return;
                 case "replaced": description = "Choose when to release replaced texture copies."; return;
                 case "commitcap": description = "Cap the layer process's committed memory."; return;
                 case "priority": description = "Set the Windows priority of the running process."; return;
