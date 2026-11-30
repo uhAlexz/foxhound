@@ -107,6 +107,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
         spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
         game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
+        gpu_only_left_mib = crate::shadow::GPU_ONLY_LEFT.load(Ordering::Relaxed) >> 20,
         cpu_logical = cpu.logical,
         cpu_ours_percent = cpu.ours,
         cpu_all_programs_percent = cpu.all,

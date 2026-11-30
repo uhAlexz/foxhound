@@ -2560,6 +2560,26 @@ fn wc_no_back_min() -> u64 {
     })
 }
 
+/// [`wc_no_back`] for copies in the card's memory of any title memory, of
+/// at least `VICTORY_GPU_ONLY_MB` MiB (unset: off): what shaders write in
+/// them stays on the card and is not compared, fetched or merged into title
+/// memory. Small copies, where results the title's CPU reads (exposure)
+/// were found, still come back. What it risks: the title's CPU reading a
+/// big buffer shaders wrote reads older bytes, and a page the CPU writes
+/// goes up whole over what shaders wrote in it.
+fn gpu_only_min() -> Option<u64> {
+    static MIN: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        let mb = std::env::var("VICTORY_GPU_ONLY_MB").ok()?.trim().parse::<u64>().ok()?;
+        tracing::info!(mb, "shader writes in card copies this big stay on the card (VICTORY_GPU_ONLY_MB)");
+        Some(mb.max(1) << 20)
+    })
+}
+
+/// Bytes shaders were declared to write and that [`gpu_only_min`] left on
+/// the card, since the start.
+pub(crate) static GPU_ONLY_LEFT: AtomicU64 = AtomicU64::new(0);
+
 /// Bytes shaders were declared to write in write-combined copies and that
 /// were left on the card ([`wc_no_back`]), since the last frame-rate line.
 pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
@@ -3671,6 +3691,13 @@ impl Shadow {
         {
             self.written.store(true, Ordering::Relaxed);
             WC_LEFT.fetch_add(len.min(self.left(address)), Ordering::Relaxed);
+            return;
+        }
+        // Big copies on the card, of any memory (`VICTORY_GPU_ONLY_MB`):
+        // what shaders write there stays there too.
+        if self.card.is_some() && gpu_only_min().is_some_and(|min| self.len >= min) {
+            self.written.store(true, Ordering::Relaxed);
+            GPU_ONLY_LEFT.fetch_add(len.min(self.left(address)), Ordering::Relaxed);
             return;
         }
         self.written.store(true, Ordering::Relaxed);
