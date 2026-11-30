@@ -522,25 +522,32 @@ pub(crate) fn take_left_out() -> u64 {
 
 /// What [`DROP_KINDS`] counts, in its order.
 #[cfg(windows)]
-pub(crate) const DROP_KIND_NAMES: [&str; 6] = [
+pub(crate) const DROP_KIND_NAMES: [&str; 7] = [
     "no pipeline set",
     "pipeline left out on purpose",
     "host pipeline not made yet",
     "a shader that does not translate",
     "host pipeline refused",
-    "host pipeline made (the draw's state could not be bound, another kind of pipeline, or the ray-tracing builder off)",
+    "host pipeline made, the draw's state could not be bound",
+    "a stage of the ray-tracing structure builder, which is off (on purpose)",
 ];
 
 /// Draws, mesh dispatches, dispatches and indirect executions not run on
 /// the host since the last frame line, by [`DROP_KIND_NAMES`] (every
 /// build: the frame line of a release build said how many, not why).
 #[cfg(windows)]
-pub(crate) static DROP_KINDS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+pub(crate) static DROP_KINDS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
 /// Counts a draw or dispatch of `this` that is not run on the host.
 #[cfg(windows)]
 pub(crate) fn count_drop(this: This) {
-    let kind = if this.is_null() { 0 } else { make::drop_kind(&pipeline(this).host) };
+    let kind = if this.is_null() {
+        0
+    } else if is_builder(this) && !builder_runs() {
+        6
+    } else {
+        make::drop_kind(&pipeline(this).host)
+    };
     DROP_KINDS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 

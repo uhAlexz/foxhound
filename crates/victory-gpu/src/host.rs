@@ -10649,7 +10649,7 @@ impl Meter {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
         let dropped = crate::draw::take_dropped() as f64 / frames;
-        let kinds = [0, 1, 2, 3, 4, 5].map(|i| crate::pipeline::DROP_KINDS[i].swap(0, Ordering::Relaxed));
+        let kinds = [0, 1, 2, 3, 4, 5, 6].map(|i| crate::pipeline::DROP_KINDS[i].swap(0, Ordering::Relaxed));
         if kinds.iter().any(|&n| n != 0) {
             let why: Vec<String> = kinds
                 .iter()

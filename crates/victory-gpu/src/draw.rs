@@ -5328,6 +5328,7 @@ impl State {
             return false;
         }
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+            crate::pipeline::count_drop(self.pipeline as This);
             return false;
         }
         const DRAW: u32 = 0;
