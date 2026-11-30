@@ -523,6 +523,10 @@ namespace Foxhound
                     new string[] { "raised", "normal" },
                     new string[] { "Raised with the other helpers (tested)", "Normal (experimental)" },
                     "Normal: the eight threads that translate command lists run at normal priority, so on a 6-core processor they do not stand in front of the thread each frame waits for. Untested; compare its log with a Raised run."),
+                new Opt("replaced", "Replaced texture copies", false, "keep",
+                    new string[] { "keep", "letgo" },
+                    new string[] { "Keep (tested)", "Let go once idle (experimental)" },
+                    "When the game places a new texture over memory an older one used, the older one's copy is let go once it has not been used for 2 seconds, instead of being kept. Another Xbox runtime held 12.7 GB of such copies on this game. Untested; if textures flicker or show late, set it back."),
                 new Opt("priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -568,7 +572,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
+            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -633,6 +637,7 @@ namespace Foxhound
             if (s.Get("submitorder", "default") != "default") env["VICTORY_PLACED_ORDER"] = "1";
             if (s.Get("submitorder", "default") == "placedreads") env["VICTORY_PLACED_READS"] = "1";
             if (s.Get("listpriority", "raised") == "normal") env["VICTORY_LIST_NORMAL"] = "1";
+            if (s.Get("replaced", "keep") == "letgo") env["VICTORY_LET_GO_SUPERSEDED"] = "1";
             if (s.Get("brake", "on") == "on") env["VICTORY_COMMIT_BRAKE_MB"] = "1024";
             if (s.Get("copyback", "all") == "gpuonly") env["VICTORY_GPU_ONLY_MB"] = "4";
             if (s.Get("uploads", "pages") == "changed") env["VICTORY_SEND_UNWRITTEN"] = "1";

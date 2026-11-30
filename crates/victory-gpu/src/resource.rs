@@ -2537,6 +2537,10 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
     }
     let used = used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept();
     let room = back_room(room_line(budget), used);
+    // While the memory brake holds, idle ones go at the same pace though the
+    // card has no room: each is commit the title may need, and its next use
+    // waits for room instead of coming back to the PC's memory.
+    let room = if crate::residency::braking() { room.max(back_room(u64::MAX, 0)) } else { room };
     if room == 0 {
         return;
     }
@@ -2615,6 +2619,113 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
 fn back_room(line: u64, used: u64) -> u64 {
     const MOST: u64 = 64 << 20;
     line.saturating_sub(used).min(MOST)
+}
+
+/// For the memory line, every 5 s ([`census_placed`]): host copies of textures
+/// placed in title memory, their bytes; of those, the ones whose title memory
+/// a newer placement overlaps and that were used less lately than it, their
+/// bytes and their bytes in the PC's memory; since the start, how many of
+/// those [`let_go_superseded`] let go.
+#[cfg(windows)]
+pub(crate) static PLACED_CENSUS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// Whether a host copy of a placed texture that a newer placement over the
+/// same title memory has taken the place of is let go once idle
+/// (`VICTORY_LET_GO_SUPERSEDED=1`; off: kept, as before). Another runtime
+/// of Xbox titles held 12.7 GB of such copies for 4.0 GB of this title's
+/// memory (xcl-dev/xcl#248).
+#[cfg(windows)]
+fn let_go_superseded() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_LET_GO_SUPERSEDED"))
+}
+
+/// A placed texture's host copy now: its bytes, whether in the PC's memory,
+/// its last use. `None`: none, or its lock is held.
+#[cfg(windows)]
+fn placed_copy(at: usize) -> Option<(u64, bool, u64)> {
+    // SAFETY: placed textures' resources are kept for the run.
+    let r = unsafe { &*(at as *const Resource) };
+    let made = r.host.made.try_lock().ok()?;
+    made.as_ref().map(|(host, _)| (host.bytes, host.in_pc, r.host.used.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// Lets a placed texture's host copy go by the rules of [`back_to_card`]:
+/// unused for 2 s and 4 frames, nothing but it holds the copy. Its bytes.
+#[cfg(windows)]
+fn let_go_placed(at: usize) -> Option<u64> {
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: placed textures' resources are kept for the run.
+    let r = unsafe { &*(at as *const Resource) };
+    let used = r.host.used.load(Relaxed);
+    if used == 0 || !crate::host::long_ago(used, 2_000, 4) || crate::texture::host_wrote(at) {
+        return None;
+    }
+    let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    let idle = made.as_ref().is_some_and(|(host, _)| {
+        std::sync::Arc::strong_count(host) == 1 && crate::host::references(&host.texture) == 1
+    });
+    if !idle {
+        return None;
+    }
+    crate::texture::unstage(at as This);
+    r.host.wanted.store(u32::MAX, Relaxed);
+    r.host.used.store(0, Relaxed);
+    let (host, _) = made.take()?;
+    r.host.gone.store(true, Relaxed);
+    let bytes = host.bytes;
+    crate::host::retire(host);
+    Some(bytes)
+}
+
+/// Every 5 s: [`PLACED_CENSUS`], and with [`let_go_superseded`] the copies
+/// it finds superseded let go. Not under the table of textures' lock
+/// ([`texture_at`] takes that under the placed textures' one).
+#[cfg(windows)]
+pub(crate) fn census_placed() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::coarse_ms();
+    if now < LAST.load(Relaxed).saturating_add(5_000) {
+        return;
+    }
+    LAST.store(now, Relaxed);
+    let entries: Vec<(u64, [u32; 14], usize)> =
+        PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&(at, desc), &r)| (at, desc, r)).collect();
+    let release = let_go_superseded();
+    let [mut live, mut live_bytes, mut over, mut over_bytes, mut over_pc, mut went] = [0u64; 6];
+    // The entry reaching furthest so far: its end, its resource.
+    let mut cover: Option<(u64, usize)> = None;
+    for (at, desc, r) in entries {
+        let end = at.saturating_add(placed_bytes(&desc).unwrap_or(0));
+        let copy = placed_copy(r);
+        if let Some((bytes, ..)) = copy {
+            live += 1;
+            live_bytes += bytes;
+        }
+        if let Some((cover_end, older)) = cover
+            && at < cover_end
+            && older != r
+            && let (Some(a), Some(b)) = (placed_copy(older), copy)
+        {
+            let (victim, (bytes, pc, _)) = if a.2 & 0xffff_ffff <= b.2 & 0xffff_ffff { (older, a) } else { (r, b) };
+            over += 1;
+            over_bytes += bytes;
+            if pc {
+                over_pc += bytes;
+            }
+            if release && let_go_placed(victim).is_some() {
+                went += 1;
+            }
+        }
+        if cover.is_none_or(|(cover_end, _)| end > cover_end) {
+            cover = Some((end, r));
+        }
+    }
+    for (i, v) in [live, live_bytes, over, over_bytes, over_pc].into_iter().enumerate() {
+        PLACED_CENSUS[i].store(v, Relaxed);
+    }
+    PLACED_CENSUS[5].fetch_add(went, Relaxed);
 }
 
 /// Since the start: looks of [`let_go_idle`], their microseconds, and the
