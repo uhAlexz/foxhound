@@ -11710,6 +11710,7 @@ impl Host {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
                 tracing::warn!(error = %e, size, "no shared buffer");
+                crate::residency::allocation_error(&e);
                 None
             }
         }
