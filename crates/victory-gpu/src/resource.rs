@@ -2916,10 +2916,11 @@ pub(crate) fn textures_in_pc() -> bool {
 /// textures alive in the PC's memory ([`IN_PC_LIVE`]), not all of the shared
 /// memory: on a 16 GB PC with a 6 GB card the title's buffers alone held
 /// 6 GB of it, so against the 2 GB line no texture could go there and faces
-/// and models stayed black.
+/// and models stayed black. None while [`crate::residency::braking`].
 #[cfg(windows)]
 pub(crate) fn pc_room(memory: Option<[u64; 4]>) -> bool {
     textures_in_pc()
+        && !crate::residency::braking()
         && memory.is_some_and(|[_, _, budget, used]| {
             let pc = if crate::residency::tight_host_ram() {
                 IN_PC_LIVE.load(std::sync::atomic::Ordering::Relaxed)

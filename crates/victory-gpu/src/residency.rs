@@ -19,6 +19,10 @@ fn memory_status() -> Option<MEMORYSTATUSEX> {
 static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
+static BRAKED: AtomicBool = AtomicBool::new(false);
+static BRAKES: AtomicU64 = AtomicU64::new(0);
+static BRAKED_SINCE: AtomicU64 = AtomicU64::new(0);
+static BRAKED_MS: AtomicU64 = AtomicU64::new(0);
 
 /// When [`log_memory`] last wrote its line ([`crate::host::coarse_ms`]).
 static MEMORY_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
@@ -109,6 +113,9 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
         gpu_only_left_mib = crate::shadow::GPU_ONLY_LEFT.load(Ordering::Relaxed) >> 20,
         pc_textures_live_mib = crate::resource::IN_PC_LIVE.load(Ordering::Relaxed) >> 20,
+        braking = BRAKED.load(Ordering::Relaxed),
+        brakes = BRAKES.load(Ordering::Relaxed),
+        braked_s = BRAKED_MS.load(Ordering::Relaxed) / 1000,
         host_lists = crate::host::ALIVE[0].load(Ordering::Relaxed),
         list_scratch_mib = crate::host::ALIVE[2].load(Ordering::Relaxed) >> 20,
         list_other_uploads_mib = crate::host::ALIVE[7].load(Ordering::Relaxed) >> 20,
@@ -186,7 +193,7 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
 /// whenever `admit_texture_pass` is true).
 pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     let now = crate::host::coarse_ms();
-    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
+    if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || braking() {
         return false;
     }
     has_growth_reserve(sample_commit(now), bake)
@@ -265,6 +272,55 @@ fn pc_texture_line_for(shared_budget: u64, tight: bool, asked_mb: Option<u64>) -
     }
 }
 
+/// `VICTORY_COMMIT_BRAKE_MB`: the free commit (RAM and page file) under which
+/// [`braking`] holds; unset or 0, never.
+fn brake_line() -> Option<u64> {
+    static LINE: OnceLock<Option<u64>> = OnceLock::new();
+    *LINE.get_or_init(|| {
+        let mb = std::env::var("VICTORY_COMMIT_BRAKE_MB").ok()?.trim().parse::<u64>().ok().filter(|&mb| mb > 0)?;
+        tracing::info!(
+            mb,
+            "below this much free commit, textures the card has no room for wait instead of going into the PC's memory and no new upload storage is made (VICTORY_COMMIT_BRAKE_MB)"
+        );
+        Some(mb * MIB)
+    })
+}
+
+/// On below `line`, off again from half as much more.
+fn next_brake(was: bool, commit: u64, line: u64) -> bool {
+    commit < if was { line + line / 2 } else { line }
+}
+
+/// The memory brake ([`brake_line`]): on a 16 GB PC loading the world took
+/// free commit from 9.6 GB to 0.4 GB in 15 s, and the title crashed on an
+/// address it had not been given. While on, [`crate::resource::pc_room`]
+/// and [`allow_staging_growth`] say no; free commit is sampled every 32 ms.
+pub(crate) fn braking() -> bool {
+    let Some(line) = brake_line() else { return false };
+    let now = crate::host::coarse_ms();
+    let was = BRAKED.load(Ordering::Relaxed);
+    let commit = sample_commit(now);
+    let on = next_brake(was, commit, line);
+    if on != was && BRAKED.compare_exchange(was, on, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        if on {
+            BRAKES.fetch_add(1, Ordering::Relaxed);
+            BRAKED_SINCE.store(now, Ordering::Relaxed);
+            tracing::warn!(
+                frame = crate::frame::current(),
+                available_commit_mib = commit >> 20,
+                line_mib = line >> 20,
+                pc_textures_live_mib = crate::resource::IN_PC_LIVE.load(Ordering::Relaxed) >> 20,
+                "memory brake on: textures without room on the card wait, no new upload storage"
+            );
+        } else {
+            let held_ms = now.saturating_sub(BRAKED_SINCE.load(Ordering::Relaxed));
+            BRAKED_MS.fetch_add(held_ms, Ordering::Relaxed);
+            tracing::info!(held_ms, available_commit_mib = commit >> 20, "memory brake off");
+        }
+    }
+    on
+}
+
 fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     if was {
         physical < 5 * GIB || commit < 6 * GIB
@@ -278,6 +334,7 @@ pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
+    braking();
     let was = pressured();
     if was || tight_host_ram() {
         log_memory("every 5 s on a 16 GB PC or under pressure", 5000);
@@ -372,6 +429,14 @@ mod tests {
         assert_eq!(pc_texture_line_for(2 * GIB, true, None), 1536 * MIB);
         assert_eq!(pc_texture_line_for(8 * GIB, true, Some(4096)), 4 * GIB);
         assert_eq!(pc_texture_line_for(8 * GIB, false, Some(0)), 0);
+    }
+
+    #[test]
+    fn brake_holds_until_half_again_more_is_free() {
+        assert!(next_brake(false, 900 * MIB, GIB));
+        assert!(!next_brake(false, GIB, GIB));
+        assert!(next_brake(true, 1400 * MIB, GIB));
+        assert!(!next_brake(true, 1536 * MIB, GIB));
     }
 
     #[test]

@@ -40,6 +40,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Buffer uploads | Whole pages (tested), changed bytes only for buffers shaders never write (experimental) |
    | Copy back | Everything shaders write (tested), keep GPU results of buffers of 4 MB or more on the card (experimental) |
    | Card memory priority | Default (tested), buffers first: textures leave the card's memory before buffers (experimental) |
+   | Memory brake | On (new): under 1 GB of free commit, textures without room on the card wait and no upload storage is added, until 1.5 GB is free (`VICTORY_COMMIT_BRAKE_MB`); off: as before |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
 

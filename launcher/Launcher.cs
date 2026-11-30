@@ -511,6 +511,10 @@ namespace Foxhound
                     new string[] { "default", "buffers" },
                     new string[] { "Default (tested)", "Buffers first (experimental)" },
                     "When the card's memory is full, Windows moves textures out to PC memory before the game's buffers, which shaders read every frame. Untested; compare its log with a Default run."),
+                new Opt("brake", "Memory brake", false, "on",
+                    new string[] { "on", "off" },
+                    new string[] { "On below 1 GB of free memory (new)", "Off (as before)" },
+                    "When Windows has under 1 GB of memory left to give (RAM and page file together), textures that do not fit on the card wait instead of going into PC memory, and no new upload memory is taken, until 1.5 GB is free again. On a 16 GB PC loading the world went down to 0.4 GB and crashed. While it holds some textures can show late; the log says when and for how long."),
                 new Opt("priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -618,6 +622,7 @@ namespace Foxhound
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA).
             if (s.Get("cardpriority", "default") == "buffers") env["VICTORY_RESIDENCY_HIGH"] = "1";
+            if (s.Get("brake", "on") == "on") env["VICTORY_COMMIT_BRAKE_MB"] = "1024";
             if (s.Get("copyback", "all") == "gpuonly") env["VICTORY_GPU_ONLY_MB"] = "4";
             if (s.Get("uploads", "pages") == "changed") env["VICTORY_SEND_UNWRITTEN"] = "1";
             if (s.Get("copythreads", "auto") == "more") { env["VICTORY_LAND_THREADS"] = "5"; env["VICTORY_WIDE_THREADS"] = "6"; }
