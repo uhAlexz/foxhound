@@ -120,11 +120,12 @@ unsafe impl Send for Memory {}
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 
 /// At most this much is kept (of the card's memory, with [`on_card`]);
-/// under memory pressure or while braking, 128 MiB: upload memory is the
-/// PC's, and counts against its commit.
+/// while braking, 128 MiB: upload memory is the PC's, and counts against
+/// its commit. (Not under pressure alone: with 16 GB of RAM that is the
+/// whole of play, and the memory let go is asked for again at once.)
 fn kept() -> u64 {
     let most = if on_card() { 256 << 20 } else { 768 << 20 };
-    if crate::residency::pressured() || crate::residency::braking() { most.min(128 << 20) } else { most }
+    if crate::residency::braking() { most.min(128 << 20) } else { most }
 }
 
 /// The bytes kept for the next submissions' sends.

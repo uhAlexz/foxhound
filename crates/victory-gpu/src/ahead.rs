@@ -132,7 +132,7 @@ fn fill() {
         // textures need (seven tenths of the budget; the title's own copies stop at eight).
         let card_room = card_wanted
             && host.video_memory().is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * 70);
-        let held = crate::residency::pressured() || crate::residency::braking();
+        let held = crate::residency::braking();
         let (more_shared, more_card) = (shared < want && !held, card < want && card_room);
         if !more_shared && !more_card {
             if !said && shared >= want && (card >= want || !card_room) && card_wanted {

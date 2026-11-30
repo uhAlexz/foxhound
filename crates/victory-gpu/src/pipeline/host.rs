@@ -620,13 +620,15 @@ impl HostPipeline {
                 ..Default::default()
             };
             let name = super::library::name("compute", &root_blob, &[dxil(0).unwrap_or_default()], "");
-            let made = super::library::pipeline(
-                &name,
-                // SAFETY: the description points at live data.
-                |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateComputePipelineState(&desc) },
-            );
+            let made = again_if_short(|| {
+                super::library::pipeline(
+                    &name,
+                    // SAFETY: the description points at live data.
+                    |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
+                    // SAFETY: as above.
+                    || unsafe { host.device.CreateComputePipelineState(&desc) },
+                )
+            });
             let pso = match made {
                 Ok(pso) => pso,
                 Err(e) => {
@@ -680,7 +682,7 @@ impl HostPipeline {
                 &[dxil(0).unwrap_or_default(), dxil(1).unwrap_or_default()],
                 &state,
             );
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name) {
+            let pso = match again_if_short(|| mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name)) {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline refused");
@@ -777,14 +779,14 @@ impl HostPipeline {
                 || unsafe { host.device.CreateGraphicsPipelineState(desc) },
             )
         };
-        let mut made = make(&desc, &name(rect_gs.as_ref()));
+        let mut made = again_if_short(|| make(&desc, &name(rect_gs.as_ref())));
         if made.is_err() && rect_gs.is_some() {
             // The host refused the geometry stage: once more without it.
             tracing::warn!(?shaders, "host pipeline refused with the rectangle geometry stage");
             host.log_messages();
             desc.GS = D3D12_SHADER_BYTECODE::default();
             rect_gs = None;
-            made = make(&desc, &name(None));
+            made = again_if_short(|| make(&desc, &name(None)));
         }
         let pso = match made {
             Ok(pso) => pso,
@@ -946,6 +948,24 @@ fn graphics_depth_bounds_pipeline(
 /// "already exists"). The translation makes triangle mesh shaders only
 /// (`mesh_prologue` refuses others), and the debug layer wants the two to
 /// agree (1323).
+/// Out of memory, the host's refusal of a pipeline is often for a moment
+/// (run 1 of the Frosthound build, 16 GB of RAM with 0.5 GB free): up to
+/// four more tries, 250 ms apart, before it stays refused for the run.
+fn again_if_short<T>(mut make: impl FnMut() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    const OUT_OF_MEMORY: windows::core::HRESULT = windows::core::HRESULT(0x8007_000E_u32 as i32);
+    let mut tries = 0;
+    loop {
+        match make() {
+            Err(e) if e.code() == OUT_OF_MEMORY && tries < 4 => {
+                tries += 1;
+                tracing::debug!(tries, "host pipeline refused for want of memory: once more");
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            made => return made,
+        }
+    }
+}
+
 fn mesh_pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,

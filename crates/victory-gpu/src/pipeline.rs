@@ -474,9 +474,12 @@ pub(crate) fn making() -> u64 {
 }
 
 /// Whether the frame about to be shown is not, and the picture on the screen
-/// stays as it was (`VICTORY_FIRST_HOLD`, on unless `0`): on a first start
-/// ([`library::cold_start`]) while at least 64 host pipelines are being made,
-/// for at most 120 s of a run from the first frame held.
+/// stays as it was (`VICTORY_FIRST_HOLD`, on unless `0`): while at least 64
+/// host pipelines are being made, for at most 120 s of a run from the first
+/// frame held. Not only on a first start ([`library::cold_start`]): with the
+/// list of early pipelines on hand, 16 GB of RAM and the CPU full, 900 to
+/// 1,200 were still being made after the loading screen, a black picture at
+/// 3.8 fps for over a minute (Frosthound run 1, RTX 3050 6 GB).
 ///
 /// On a first start nothing is listed to be made early, and the first scene
 /// asks for some 1,200 pipelines at once: its frames dropped 340 to 2,800
@@ -493,7 +496,7 @@ pub(crate) fn hold_present() -> bool {
     static SINCE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     static HELD: AtomicU64 = AtomicU64::new(0);
     static HOLDING: AtomicBool = AtomicBool::new(false);
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_FIRST_HOLD").is_none_or(|v| v != "0")) || !library::cold_start() {
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_FIRST_HOLD").is_none_or(|v| v != "0")) {
         return false;
     }
     let waiting = make::waiting();
@@ -504,11 +507,12 @@ pub(crate) fn hold_present() -> bool {
         if !HOLDING.swap(true, Relaxed) {
             tracing::info!(
                 waiting,
-                "first start: the picture stays as it was while the pipelines this place draws with are made (VICTORY_FIRST_HOLD)"
+                first_start = library::cold_start(),
+                "the picture stays as it was while the pipelines this place draws with are made (VICTORY_FIRST_HOLD)"
             );
         }
     } else if HOLDING.swap(false, Relaxed) {
-        tracing::info!(held = HELD.load(Relaxed), waiting, "first start: frames are shown again");
+        tracing::info!(held = HELD.load(Relaxed), waiting, "frames are shown again");
     }
     hold
 }
