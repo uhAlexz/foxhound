@@ -2400,9 +2400,21 @@ pub(crate) fn let_go_idle() {
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
     let (idle_ms, most) = match memory {
         Some([budget, used, ..]) if keep => {
-            let used = used.saturating_sub(crate::pool::texture_room())
+            let credited = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
                 + targets_room_kept();
+            // At its budget the card's memory in use counts as it is, free
+            // space in texture blocks with it (`VICTORY_ROOM_REAL`, as in
+            // [`room`]): with 578 MB free in blocks the card stood at 5,380
+            // of 5,234 MB, the credited figure only 114 MB past the line, so
+            // little went; the card was 97-99 % busy at 300 ms a frame while
+            // the system moved its memory to the PC's and back (Frosthound,
+            // RTX 3050 6 GB). Idle copies go until blocks empty and are let go.
+            let used = if used + REAL_MARGIN > budget && crate::toggled!("VICTORY_ROOM_REAL") {
+                credited.max(used)
+            } else {
+                credited
+            };
             crate::host::vram_keep_below(budget, used, room_line(budget))
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
