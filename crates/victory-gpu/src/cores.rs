@@ -83,9 +83,18 @@ fn helper_priority() -> Option<i32> {
     })
 }
 
+/// Whether the many threads of [`keep_many_on_fast_cores`] are left out of
+/// [`helper_priority`] (`VICTORY_LIST_NORMAL=1`): raised with the rest, the
+/// eight listing threads on a six-core processor can stand in front of the
+/// submitting thread, which a frame waits for.
+fn many_at_normal() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_LIST_NORMAL"))
+}
+
 fn ask(what: &str, from: u32) {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, SetThreadSelectedCpuSets};
-    if let Some(priority) = helper_priority() {
+    if let Some(priority) = helper_priority().filter(|_| from < 3 || !many_at_normal()) {
         // SAFETY: this thread's own priority.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;
         tracing::debug!(what, priority, set, "the thread's priority (VICTORY_HELPER_PRIORITY)");

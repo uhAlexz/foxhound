@@ -515,6 +515,14 @@ namespace Foxhound
                     new string[] { "on", "off" },
                     new string[] { "On below 1 GB of free memory (new)", "Off (as before)" },
                     "When Windows has under 1 GB of memory left to give (RAM and page file together), textures that do not fit on the card wait instead of going into PC memory, and no new upload memory is taken, until 1.5 GB is free again. On a 16 GB PC loading the world went down to 0.4 GB and crashed. While it holds some textures can show late; the log says when and for how long."),
+                new Opt("submitorder", "Submission order", false, "default",
+                    new string[] { "default", "placed", "placedreads" },
+                    new string[] { "Default (tested)", "Placed copies in list order (experimental)", "Placed order and reads on the card (experimental)" },
+                    "Almost every frame on a 16 GB Ryzen 5 PC, one submission waited for the card because of a small copy placed in a command list. These settings let the work in front of that copy go ahead. Untested on this PC; if the picture breaks (colored skin, flicker), set it back."),
+                new Opt("listpriority", "Listing threads priority", false, "raised",
+                    new string[] { "raised", "normal" },
+                    new string[] { "Raised with the other helpers (tested)", "Normal (experimental)" },
+                    "Normal: the eight threads that translate command lists run at normal priority, so on a 6-core processor they do not stand in front of the thread each frame waits for. Untested; compare its log with a Raised run."),
                 new Opt("priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -560,7 +568,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
+            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -622,6 +630,9 @@ namespace Foxhound
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA).
             if (s.Get("cardpriority", "default") == "buffers") env["VICTORY_RESIDENCY_HIGH"] = "1";
+            if (s.Get("submitorder", "default") != "default") env["VICTORY_PLACED_ORDER"] = "1";
+            if (s.Get("submitorder", "default") == "placedreads") env["VICTORY_PLACED_READS"] = "1";
+            if (s.Get("listpriority", "raised") == "normal") env["VICTORY_LIST_NORMAL"] = "1";
             if (s.Get("brake", "on") == "on") env["VICTORY_COMMIT_BRAKE_MB"] = "1024";
             if (s.Get("copyback", "all") == "gpuonly") env["VICTORY_GPU_ONLY_MB"] = "4";
             if (s.Get("uploads", "pages") == "changed") env["VICTORY_SEND_UNWRITTEN"] = "1";
