@@ -242,6 +242,36 @@ pub(crate) fn not_resident() -> D3D12_HEAP_FLAGS {
     if wait_resident() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
 }
 
+/// Gives a buffer in the card's memory a high residency priority
+/// (`VICTORY_RESIDENCY_HIGH=1`; off by default), so that when the card's
+/// memory is short Windows moves textures, at normal priority, out to the
+/// PC's memory before the buffer copies shaders read and write every frame.
+fn buffers_first(device: &ID3D12Device, buffer: &ID3D12Resource) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_RESIDENCY_HIGH").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("buffers in the card's memory at high residency priority (VICTORY_RESIDENCY_HIGH=1)");
+        }
+        on
+    });
+    if !on {
+        return;
+    }
+    let Ok(device1) = device.cast::<ID3D12Device1>() else {
+        return;
+    };
+    let Ok(pageable) = buffer.cast::<ID3D12Pageable>() else {
+        return;
+    };
+    let objects = [Some(pageable)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY_HIGH];
+    // SAFETY: one live object and one priority, as the counts say.
+    if let Err(e) = unsafe { device1.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) } {
+        tracing::debug!(error = %e, "residency priority not set");
+    }
+}
+
 /// A queue of its own that new memory is waited for with ([`mapped`]).
 struct Aside {
     queue: ID3D12CommandQueue,
@@ -11853,7 +11883,12 @@ impl Host {
         }
         let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident(&self.device, b))).and_then(|()| mapped(&self.device));
         match made {
-            Ok(()) => buffer,
+            Ok(()) => {
+                if let Some(b) = &buffer {
+                    buffers_first(&self.device, b);
+                }
+                buffer
+            }
             Err(e) => {
                 tracing::warn!(error = %e, size, "no unordered-access buffer");
                 None
