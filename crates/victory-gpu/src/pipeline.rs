@@ -520,6 +520,30 @@ pub(crate) fn take_left_out() -> u64 {
     make::take_left_out()
 }
 
+/// What [`DROP_KINDS`] counts, in its order.
+#[cfg(windows)]
+pub(crate) const DROP_KIND_NAMES: [&str; 6] = [
+    "no pipeline set",
+    "pipeline left out on purpose",
+    "host pipeline not made yet",
+    "a shader that does not translate",
+    "host pipeline refused",
+    "host pipeline made (the draw's state could not be bound, another kind of pipeline, or the ray-tracing builder off)",
+];
+
+/// Draws, mesh dispatches, dispatches and indirect executions not run on
+/// the host since the last frame line, by [`DROP_KIND_NAMES`] (every
+/// build: the frame line of a release build said how many, not why).
+#[cfg(windows)]
+pub(crate) static DROP_KINDS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// Counts a draw or dispatch of `this` that is not run on the host.
+#[cfg(windows)]
+pub(crate) fn count_drop(this: This) {
+    let kind = if this.is_null() { 0 } else { make::drop_kind(&pipeline(this).host) };
+    DROP_KINDS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
 /// (diagnostics).
 #[cfg(all(windows, feature = "diagnostics"))]

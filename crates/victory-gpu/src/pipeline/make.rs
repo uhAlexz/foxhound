@@ -201,6 +201,20 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
     }
 }
 
+/// Why a draw of `p` was dropped, as an index into [`super::DROP_KINDS`]
+/// (every build; [`missing`] names the shaders in a diagnostics build).
+pub(crate) fn drop_kind(p: &Pending) -> usize {
+    if p.left_out.is_some() {
+        return 1;
+    }
+    match p.made.get() {
+        None => 2,
+        Some(None) if p.shaders.iter().any(|s| matches!(s.translated.get(), Some(None))) => 3,
+        Some(None) => 4,
+        Some(Some(_)) => 5,
+    }
+}
+
 /// The hashes of the shaders `p` is made of.
 pub(crate) fn hashes(p: &Pending) -> String {
     let hashes: Vec<&str> = p.shaders.iter().map(|s| s.hash.as_str()).collect();
