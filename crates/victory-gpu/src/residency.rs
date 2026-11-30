@@ -25,6 +25,47 @@ static MEMORY_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
 
 /// One line of what Windows says of the PC's and this process's memory and
 /// what the layer holds of it, said `when`; at most once in `every_ms`.
+/// How busy the processor was since the last [`cpu_since_last`], in % of
+/// all its logical processors: our process, and every program together.
+/// On a 6-core PC (12 logical) it tells a full processor from one thread
+/// holding the frame.
+struct Cpu {
+    logical: usize,
+    ours: u64,
+    all: u64,
+}
+
+fn cpu_since_last() -> Cpu {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
+    static LAST: std::sync::Mutex<Option<[u64; 3]>> = std::sync::Mutex::new(None);
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    let (mut idle, mut all_kernel, mut all_user) = (zero, zero, zero);
+    // SAFETY: our own process and valid out pointers.
+    unsafe {
+        GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user);
+        GetSystemTimes(&mut idle, &mut all_kernel, &mut all_user);
+    }
+    // System kernel time includes idle time; all are in 100 ns over every
+    // logical processor.
+    let now = [ticks(kernel) + ticks(user), ticks(idle), ticks(all_kernel) + ticks(all_user)];
+    let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let before = last.replace(now);
+    let Some(before) = before else {
+        return Cpu { logical, ours: 0, all: 0 };
+    };
+    let total = now[2].saturating_sub(before[2]).max(1);
+    let idle = now[1].saturating_sub(before[1]);
+    Cpu {
+        logical,
+        ours: now[0].saturating_sub(before[0]) * 100 / total,
+        all: total.saturating_sub(idle) * 100 / total,
+    }
+}
+
 /// Written for a PC that runs out (a 16 GB one): every 5 s under
 /// [`tight_host_ram`] or pressure, at an allocation Windows refuses and at
 /// a host GPU failure, so the log's end names what ran out.
@@ -39,6 +80,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         return;
     }
     let Some(status) = memory_status() else { return };
+    let cpu = cpu_since_last();
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: the API fills a correctly sized structure of plain numbers.
@@ -65,6 +107,9 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
         spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
         game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
+        cpu_logical = cpu.logical,
+        cpu_ours_percent = cpu.ours,
+        cpu_all_programs_percent = cpu.all,
         "memory ({when})"
     );
 }
