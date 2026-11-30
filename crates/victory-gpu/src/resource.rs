@@ -2651,14 +2651,15 @@ fn placed_copy(at: usize) -> Option<(u64, bool, u64)> {
 }
 
 /// Lets a placed texture's host copy go by the rules of [`back_to_card`]:
-/// unused for 2 s and 4 frames, nothing but it holds the copy. Its bytes.
+/// one the title fills, unused for 2 s and 4 frames, nothing but it holds
+/// the copy. Its bytes.
 #[cfg(windows)]
 fn let_go_placed(at: usize) -> Option<u64> {
     use std::sync::atomic::Ordering::Relaxed;
     // SAFETY: placed textures' resources are kept for the run.
     let r = unsafe { &*(at as *const Resource) };
     let used = r.host.used.load(Relaxed);
-    if used == 0 || !crate::host::long_ago(used, 2_000, 4) || crate::texture::host_wrote(at) {
+    if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, 2_000, 4) || crate::texture::host_wrote(at) {
         return None;
     }
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
