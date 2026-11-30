@@ -3491,7 +3491,12 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             return;
         }
+        // While the memory brake holds, after 1 s: in a new area of the
+        // prologue 325 windows (1.4 GB of the PC's memory shared with the
+        // card) came in 2 minutes, the shared memory went past its budget
+        // and Windows refused the uploads (Frosthound, 16 GB, RTX 3050).
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let idle_ms = if crate::residency::braking() { idle_ms.min(1000) } else { idle_ms };
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
