@@ -9387,6 +9387,22 @@ fn refresh_front() -> bool {
     ahead_of_writes() && (joins_asked().0 > 1 || *ON.get_or_init(|| crate::switch::on("VICTORY_REFRESH_FRONT")))
 }
 
+/// `VICTORY_REFRESH_FILTER=1`: even large batches leave known-clean
+/// copies out of the work sent to the refresh threads.
+fn refresh_filter() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_REFRESH_FILTER"))
+}
+
+fn filter_clean_refreshes(spans: &mut Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>) {
+    let all = spans.len();
+    {
+        let j = crate::watch::read_journal();
+        spans.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+    }
+    FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
+}
+
 /// Per copy what is refreshed in front of a submission's steps, as
 /// [`written_spans`]'s but of all copies, up to the copy's first write by
 /// shaders in each part of the submission (`Touch::Part`: another begins).
@@ -9786,19 +9802,18 @@ impl Batch {
         // many: then beside the others.
         const FEW: usize = 256;
         let mut spans = spans;
-        let many = spans.len() > FEW;
+        let mut many = spans.len() > FEW;
         if !many {
-            let all = spans.len();
-            {
-                let j = crate::watch::read_journal();
-                spans.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
-            }
-            FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
+            filter_clean_refreshes(&mut spans);
         }
         let ahead = !crate::watch::kept() && spans.len() > 1;
         if ahead {
             let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect();
             crate::watch::ask_ahead(&ranges);
+        }
+        if many && refresh_filter() {
+            filter_clean_refreshes(&mut spans);
+            many = false;
         }
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
         crate::shadow::wide_chunks(
@@ -9955,13 +9970,8 @@ impl Batch {
         let light = crate::watch::light();
         if light && self.refreshes.len() <= FEW {
             let started = std::time::Instant::now();
-            let all = self.refreshes.len();
-            {
-                let j = crate::watch::read_journal();
-                self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
-            }
+            filter_clean_refreshes(&mut self.refreshes);
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-            FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
         }
         // One write-watch asking for the copies that lie close together,
         // not one per copy.
@@ -9977,6 +9987,13 @@ impl Batch {
             crate::watch::ask_ahead(&ranges);
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
+        let mut many = self.refreshes.len() > FEW;
+        if light && many && refresh_filter() {
+            let started = std::time::Instant::now();
+            filter_clean_refreshes(&mut self.refreshes);
+            PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            many = false;
+        }
         if wide_refresh() && self.refreshes.len() >= 4 {
             // Each copy on its own, several at a time: a copy's refresh
             // writes that copy and reads title memory, nothing of another's.
@@ -9986,7 +10003,6 @@ impl Batch {
             FLUSHES[3].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
             if light {
                 let refreshes = std::mem::take(&mut self.refreshes);
-                let many = refreshes.len() > FEW;
                 crate::shadow::wide_chunks(
                     0,
                     |_| {},
@@ -13179,4 +13195,3 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(None), 10_000);
     }
 }
-
