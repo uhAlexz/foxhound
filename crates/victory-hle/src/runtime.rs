@@ -269,6 +269,49 @@ pub fn use_console_timers() {
         timeBeginPeriod(1);
     }
     ahead_of_other_programs();
+    cap_commit();
+}
+
+/// `VICTORY_COMMIT_CAP_MB`: the process may commit no more than this (a job
+/// object's process memory limit); not given or 0, no cap. Past it Windows
+/// refuses the title's allocations, as at the system's commit limit, but
+/// before the PC runs out. On this title another runtime of Xbox titles
+/// capped at 20,480 MB saw it give back about 2.8 GB at the same frame rate,
+/// and crash at start-up capped at 13,824 MB (xcl-dev/xcl#1566).
+#[cfg(windows)]
+fn cap_commit() {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let Some(mb) = std::env::var("VICTORY_COMMIT_CAP_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&mb| mb > 0)
+    else {
+        return;
+    };
+    // SAFETY: a job of ours, kept open for the run; `info` outlives the call.
+    let (set, joined) = unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            (false, false)
+        } else {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = usize::try_from(mb << 20).unwrap_or(usize::MAX);
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            ) != 0;
+            (set, set && AssignProcessToJobObject(job, GetCurrentProcess()) != 0)
+        }
+    };
+    let error = if joined { None } else { Some(std::io::Error::last_os_error()) };
+    tracing::warn!(mb, set, joined, ?error, "the process's commit is capped (VICTORY_COMMIT_CAP_MB)");
 }
 
 /// The title's streaming thread runs below normal priority (on the console
