@@ -1,0 +1,46 @@
+name: Package
+
+# The release folder (Foxhound.exe and victory.exe), built as scripts\build-launcher.ps1 -Package
+# builds it, kept as an artifact of the run: for trying a branch on a PC without the build tools.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['devin/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      # The version and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the release folder
+        shell: pwsh
+        run: .\scripts\build-launcher.ps1 -Package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foxhound-windows-x64
+          path: target/foxhound-windows-x64/
+          if-no-files-found: error
+
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace --locked
