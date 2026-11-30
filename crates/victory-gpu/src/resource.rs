@@ -2890,7 +2890,8 @@ pub(crate) fn made_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
 /// faces and some surfaces of the opening stayed black while 2,700 textures
 /// waited; read from the PC's memory they are slower to sample, not black.
 /// Only while the PC's memory shared with the card is under three quarters
-/// of the system's budget for it ([`pc_room`]).
+/// of the system's budget for it, 2 GiB at most on a 16 GB PC ([`pc_room`],
+/// [`crate::residency::pc_texture_line`]).
 #[cfg(windows)]
 pub(crate) fn textures_in_pc() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2901,7 +2902,7 @@ pub(crate) fn textures_in_pc() -> bool {
 /// `memory` as [`crate::host::Host::video_memory`] gives it.
 #[cfg(windows)]
 pub(crate) fn pc_room(memory: Option<[u64; 4]>) -> bool {
-    textures_in_pc() && memory.is_some_and(|[_, _, budget, used]| budget > 0 && used < budget / 4 * 3)
+    textures_in_pc() && memory.is_some_and(|[_, _, budget, used]| budget > 0 && used < crate::residency::pc_texture_line(budget))
 }
 
 #[cfg(windows)]

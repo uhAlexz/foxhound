@@ -6232,10 +6232,17 @@ pub(crate) fn exact_alloc_size(len: u64) -> u64 {
 
 /// Byte budget for quarantined + ready recycled buffers in [`exact`]
 /// (`VICTORY_EXACT_POOL_MB`; `0` disables pooling and bucket rounding; unset
-/// defaults to 256 MiB under limited host RAM, else 320 MiB).
+/// defaults to 128 MiB on a 16 GB PC, 256 MiB under limited host RAM, else
+/// 320 MiB).
+#[cfg(test)]
 fn exact_pool_limit_from(limited_ram: bool, override_mb: Option<u64>) -> u64 {
+    exact_pool_limit_for(limited_ram, false, override_mb)
+}
+
+fn exact_pool_limit_for(limited_ram: bool, tight_ram: bool, override_mb: Option<u64>) -> u64 {
     match override_mb {
         Some(mb) => mb.saturating_mul(1 << 20),
+        None if tight_ram => 128 << 20,
         None if limited_ram => 256 << 20,
         None => 320 << 20,
     }
@@ -6247,7 +6254,7 @@ fn exact_pool_limit() -> u64 {
         let asked = std::env::var("VICTORY_EXACT_POOL_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok());
-        exact_pool_limit_from(crate::residency::limited_host_ram(), asked)
+        exact_pool_limit_for(crate::residency::limited_host_ram(), crate::residency::tight_host_ram(), asked)
     })
 }
 
@@ -6911,6 +6918,8 @@ mod exact_tests {
         const MIB: u64 = 1 << 20;
         assert_eq!(exact_pool_limit_from(false, None), 320 * MIB);
         assert_eq!(exact_pool_limit_from(true, None), 256 * MIB);
+        assert_eq!(super::exact_pool_limit_for(true, true, None), 128 * MIB);
+        assert_eq!(super::exact_pool_limit_for(true, true, Some(300)), 300 * MIB);
         assert_eq!(exact_pool_limit_from(false, Some(0)), 0);
         assert_eq!(exact_pool_limit_from(true, Some(128)), 128 * MIB);
         assert_eq!(exact_pool_limit_from(false, Some(u64::MAX)), u64::MAX);

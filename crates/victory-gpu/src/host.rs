@@ -2389,6 +2389,8 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
             let back = if scratch_pool() {
                 let limit = if keep_freed() && !crate::residency::limited_host_ram() {
                     SPARE_KEPT
+                } else if crate::residency::tight_host_ram() {
+                    SPARE_MOST / 2
                 } else {
                     SPARE_MOST
                 };

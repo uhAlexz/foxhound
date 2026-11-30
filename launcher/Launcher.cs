@@ -774,10 +774,13 @@ namespace Foxhound
             // DLSS: the scene's size. The processor is the limit on the tested PC, so the sharper modes cost little.
             bool usable = Settings.DlssUsable(store, card);
             int series = RtxSeries(card);
+            // A card under 8 GB (RTX 3050, 6 GB): about a third of the tested card's speed. Not measured.
+            bool small = card.Gb > 0 && card.Gb < 8;
             bool generate = false;
             if (usable)
             {
-                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" ? "performance" : card.Gb > 0 && card.Gb < 8 ? "balanced" : "quality"));
+                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" || small ? "performance" : "quality"));
+                if (small) notes.Add("Under 8 GB of card memory: DLSS Performance (scene at 50%), the least work for the card. Not measured on such a card.");
                 // Frame Generation: left off. On the tested PC (2026-11-29) it held the title at 14 fps (the present
                 // call blocked about 67 ms a frame), cost 1.4 GB of card memory and smeared the interface when
                 // the picture without it was missing.
@@ -798,6 +801,12 @@ namespace Foxhound
             picks.Add(new KeyValuePair<string, string>("vram", "auto"));
             picks.Add(new KeyValuePair<string, string>("textures", "auto"));
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
+            if (small)
+            {
+                picks.Add(new KeyValuePair<string, string>("water", "nopatches"));
+                notes.Add("Water without its tiled light: about 15 ms less work for the card a frame in water scenes (tested PC); the water looks darker.");
+            }
+            if (ram > 0 && ram < 20) notes.Add(string.Format("{0:0} GB of RAM: the layer keeps less in memory for speed (its 16 GB budgets). Close browsers and other programs before Play, and let Windows manage the page file on an SSD: more than half of what the game commits is in the page file on this PC. Not measured on such a PC.", Math.Ceiling(ram)));
             if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
             if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));

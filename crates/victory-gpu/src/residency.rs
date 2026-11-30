@@ -110,6 +110,59 @@ pub(crate) fn limited_host_ram() -> bool {
     })
 }
 
+/// A PC with 20 GiB of RAM or less (a 16 GB one), or forced with
+/// `VICTORY_RESIDENCY_TIGHT=1` (`=0`: never). The title and the layer commit
+/// more than such a PC holds, so what the layer keeps in the PC's memory
+/// for speed alone is kept smaller still than under [`limited_host_ram`].
+/// Not measured on such a PC yet.
+pub(crate) fn tight_host_ram() -> bool {
+    static TIGHT: OnceLock<bool> = OnceLock::new();
+    *TIGHT.get_or_init(|| {
+        let forced = std::env::var("VICTORY_RESIDENCY_TIGHT").ok();
+        let total = memory_status().map(|s| s.ullTotalPhys);
+        let tight = tight_for(forced.as_deref().map(str::trim), total);
+        if tight {
+            tracing::info!(
+                total_ram_mib = total.map(|t| t >> 20),
+                "host-memory budgets of a 16 GB PC (VICTORY_RESIDENCY_TIGHT)"
+            );
+        }
+        tight
+    })
+}
+
+fn tight_for(forced: Option<&str>, total: Option<u64>) -> bool {
+    match forced {
+        Some("1") => true,
+        Some("0") => false,
+        _ => total.is_some_and(|t| t <= 20 * GIB),
+    }
+}
+
+/// The most of the PC's memory shared with the card that may be in use
+/// while textures the card has no room for are still made there
+/// (`crate::resource::pc_room`): three quarters of the system's budget for
+/// it, and on a [`tight_host_ram`] PC no more than 2 GiB
+/// (`VICTORY_PC_TEXTURES_MB` says another figure on any PC). The system's
+/// budget is about half the RAM whatever is free: on a 16 GB PC textures
+/// would take up to 6 GiB of the memory the title itself runs in.
+pub(crate) fn pc_texture_line(shared_budget: u64) -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        std::env::var("VICTORY_PC_TEXTURES_MB").ok().and_then(|v| v.trim().parse::<u64>().ok())
+    });
+    pc_texture_line_for(shared_budget, tight_host_ram(), asked)
+}
+
+fn pc_texture_line_for(shared_budget: u64, tight: bool, asked_mb: Option<u64>) -> u64 {
+    let line = shared_budget / 4 * 3;
+    match asked_mb {
+        Some(mb) => line.min(mb.saturating_mul(MIB)),
+        None if tight => line.min(2 * GIB),
+        None => line,
+    }
+}
+
 fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     if was {
         physical < 5 * GIB || commit < 6 * GIB
@@ -200,6 +253,20 @@ mod tests {
         assert!(next_pressure(true, 6 * GIB, 5 * GIB));
         assert!(!next_pressure(true, 5 * GIB, 6 * GIB));
         assert!(!next_pressure(false, 4 * GIB, 5 * GIB));
+    }
+
+    #[test]
+    fn a_16_gb_pc_is_tight_and_keeps_pc_textures_under_2_gib() {
+        assert!(tight_for(None, Some(16 * GIB)));
+        assert!(!tight_for(None, Some(32 * GIB)));
+        assert!(!tight_for(None, None));
+        assert!(tight_for(Some("1"), Some(64 * GIB)));
+        assert!(!tight_for(Some("0"), Some(8 * GIB)));
+        assert_eq!(pc_texture_line_for(8 * GIB, false, None), 6 * GIB);
+        assert_eq!(pc_texture_line_for(8 * GIB, true, None), 2 * GIB);
+        assert_eq!(pc_texture_line_for(2 * GIB, true, None), 1536 * MIB);
+        assert_eq!(pc_texture_line_for(8 * GIB, true, Some(4096)), 4 * GIB);
+        assert_eq!(pc_texture_line_for(8 * GIB, false, Some(0)), 0);
     }
 
     #[test]
