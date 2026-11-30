@@ -191,6 +191,28 @@ fn sample_commit(now: u64) -> u64 {
     AVAILABLE_COMMIT.load(Ordering::Relaxed)
 }
 
+/// The PC's memory shared with the card left under its budget, sampled at
+/// most every 32 ms ([`braking`]); `u64::MAX` before a sample.
+fn sample_shared_free(now: u64) -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static FREE: AtomicU64 = AtomicU64::new(u64::MAX);
+    let next = NEXT.load(Ordering::Relaxed);
+    if now >= next
+        && NEXT.compare_exchange(next, now.saturating_add(32), Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        && let Some([_, _, budget, used]) = crate::host::host().and_then(|h| h.video_memory())
+        && budget > 0
+    {
+        FREE.store(budget.saturating_sub(used), Ordering::Relaxed);
+    }
+    FREE.load(Ordering::Relaxed)
+}
+
+/// Shared memory left under its budget below which [`braking`] holds too.
+/// A host command list's reset was refused for want of memory with 33 MB
+/// of it left (7,442 of 7,475 MB) and 16 GB of commit free: the brake,
+/// held by commit alone, had never come on (Frosthound, 16 GB, RTX 3050).
+const SHARED_BRAKE_LINE: u64 = 768 * MIB;
+
 fn has_upload_reserve(commit: u64, bake: bool) -> bool {
     // Keep a protective floor against Rust/game OOM aborts without starving
     // bindless world textures or one-shot ped decoration bakes when steady-state
@@ -318,6 +340,11 @@ fn next_brake(was: bool, commit: u64, line: u64) -> bool {
     commit < if was { line + line / 2 } else { line }
 }
 
+/// [`next_brake`] for the shared memory left ([`SHARED_BRAKE_LINE`]).
+fn next_shared_brake(was: bool, shared_free: u64) -> bool {
+    shared_free < if was { SHARED_BRAKE_LINE + SHARED_BRAKE_LINE / 2 } else { SHARED_BRAKE_LINE }
+}
+
 /// The memory brake ([`brake_line`]): on a 16 GB PC loading the world took
 /// free commit from 9.6 GB to 0.4 GB in 15 s, and the title crashed on an
 /// address it had not been given. While on, [`crate::resource::pc_room`]
@@ -327,7 +354,8 @@ pub(crate) fn braking() -> bool {
     let now = crate::host::coarse_ms();
     let was = BRAKED.load(Ordering::Relaxed);
     let commit = sample_commit(now);
-    let on = next_brake(was, commit, line);
+    let shared_free = sample_shared_free(now);
+    let on = next_brake(was, commit, line) || next_shared_brake(was, shared_free);
     if on != was && BRAKED.compare_exchange(was, on, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
         if on {
             BRAKES.fetch_add(1, Ordering::Relaxed);
@@ -336,13 +364,14 @@ pub(crate) fn braking() -> bool {
                 frame = crate::frame::current(),
                 available_commit_mib = commit >> 20,
                 line_mib = line >> 20,
+                shared_free_mib = shared_free.min(u64::MAX >> 1) >> 20,
                 pc_textures_live_mib = crate::resource::IN_PC_LIVE.load(Ordering::Relaxed) >> 20,
                 "memory brake on: textures without room on the card wait, no new upload storage"
             );
         } else {
             let held_ms = now.saturating_sub(BRAKED_SINCE.load(Ordering::Relaxed));
             BRAKED_MS.fetch_add(held_ms, Ordering::Relaxed);
-            tracing::info!(held_ms, available_commit_mib = commit >> 20, "memory brake off");
+            tracing::info!(held_ms, available_commit_mib = commit >> 20, shared_free_mib = shared_free >> 20, "memory brake off");
         }
     }
     on

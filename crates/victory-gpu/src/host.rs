@@ -7694,12 +7694,27 @@ impl HostList {
             FRESH_OPEN[1].fetch_add(1, Ordering::Relaxed);
         } else {
             // SAFETY: the list is not executing.
-            let reset = unsafe {
-                self.allocator
-                    .Reset()
-                    .and_then(|()| self.list.Reset(&self.allocator, None))
-            };
-            if let Err(e) = reset {
+            let reset = || unsafe { self.allocator.Reset().and_then(|()| self.list.Reset(&self.allocator, None)) };
+            let mut result = reset();
+            // Refused for want of memory (the PC's shared with the card at
+            // its budget): what is kept spare is let go and it is asked
+            // again, up to four times 100 ms apart, before the run ends.
+            let mut tries = 0;
+            while let Err(e) = &result
+                && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+                && tries < 4
+            {
+                tries += 1;
+                if tries == 1 {
+                    tracing::warn!(error = %e, "a host command list did not reset for want of memory: spare memory let go, asked again");
+                }
+                trim_spare_chunks();
+                trim_list_uploads();
+                send::trim();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                result = reset();
+            }
+            if let Err(e) = result {
                 fail(format_args!("a host command list did not reset ({e})"));
             }
         }
