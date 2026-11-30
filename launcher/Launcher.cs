@@ -499,6 +499,10 @@ namespace Foxhound
                     new string[] { "auto", "more" },
                     new string[] { "Auto (3 copying back, 4 copying up on 12 logical processors)", "More (5 and 6)" },
                     "Threads that copy what the card wrote back into the game's memory, and changed game buffers up for the card. More: they spread the same bytes over more threads (on a 16 GB Ryzen 5 PC, 17 ms a frame copying back and 16 ms copying up); untested, compare its log with an Auto run."),
+                new Opt("uploads", "Buffer uploads", false, "pages",
+                    new string[] { "pages", "changed" },
+                    new string[] { "Whole pages (tested)", "Changed bytes only, buffers shaders never write (experimental)" },
+                    "What goes up to the card when the game changes a buffer the card keeps a copy of. Changed bytes only: for buffers no shader writes, only what changed crosses the bus (PCIe 3.0 x8 on a Ryzen 5 5500). Untested; if the picture breaks (missing light, stretched geometry), set it back."),
                 new Opt("priority", "Process priority", true, "normal",
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
@@ -544,7 +548,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
+            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -605,6 +609,7 @@ namespace Foxhound
             env["VICTORY_AMBIENT"] = s.Get("ambient", "0.8");
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
             // Water without its tiled light (the two programs that leave black tiles on NVIDIA).
+            if (s.Get("uploads", "pages") == "changed") env["VICTORY_SEND_UNWRITTEN"] = "1";
             if (s.Get("copythreads", "auto") == "more") { env["VICTORY_LAND_THREADS"] = "5"; env["VICTORY_WIDE_THREADS"] = "6"; }
             if (s.Get("cpu", "auto") == "sixcore") { env["VICTORY_THIN_THREADS"] = "6"; env["VICTORY_PIPELINE_WORKERS"] = "6"; }
             if (s.Get("water", "light") == "nopatches") env["VICTORY_LEAVE_OUT"] = env["VICTORY_LEAVE_OUT"] + ",5dc3b25986622949,6f225b641c5b0708";

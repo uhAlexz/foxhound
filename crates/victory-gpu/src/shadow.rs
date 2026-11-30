@@ -2658,6 +2658,23 @@ fn wc_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// What it cannot know: that the title wrote a value over the same value.
 /// Where a shader wrote in between, through a view nobody declared, the
 /// shader's stays.
+/// [`send_changed`] for the copies in the card's memory that no shader was
+/// ever declared to write (`VICTORY_SEND_UNWRITTEN=1`; off by default):
+/// there the CPU's side is what the card's holds by construction, so only
+/// the dwords the title changed go up. A copy shaders write goes up in
+/// whole pages as before, from the first declared write on. What it cannot
+/// know: a shader's write through a view nobody declared.
+fn send_unwritten() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_SEND_UNWRITTEN").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("copies no shader writes send up only the dwords the title changed (VICTORY_SEND_UNWRITTEN=1)");
+        }
+        on
+    })
+}
+
 fn send_changed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -4797,7 +4814,11 @@ impl Shadow {
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
             static RUNS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        let Some(card) = self.card.as_ref().filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed()) else {
+        let Some(card) = self.card.as_ref().filter(|_| {
+            self.changes_only.load(Ordering::Relaxed)
+                || send_changed()
+                || (send_unwritten() && !self.written.load(Ordering::Relaxed))
+        }) else {
             if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
                 return self.take_landed(from, to);
             }

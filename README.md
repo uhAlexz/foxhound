@@ -37,6 +37,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Frame rate | 30 fps (the title's own), 40, 60 (see *What frame rate will I get?*) |
    | Processor threads | Auto (8 translation and 8 pipeline threads), 6-core (6 and 6, for 12 logical processors; untested) |
    | Copy threads | Auto, More (5 threads copying back and 6 copying up; untested) |
+   | Buffer uploads | Whole pages (tested), changed bytes only for buffers shaders never write (experimental) |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
 
