@@ -12299,7 +12299,7 @@ mod list_upload_tests {
 
 #[cfg(test)]
 mod refresh_tests {
-    use super::Batch;
+    use super::{Batch, filter_clean_refreshes};
     use crate::shadow::Shadow;
     use std::sync::Arc;
     use windows_sys::Win32::System::Memory::{
@@ -12418,6 +12418,33 @@ mod refresh_tests {
             batch.flush();
         }
         crate::watch::ask_once_end();
+    }
+
+    #[test]
+    fn refresh_filter_keeps_new_and_changed_copies() {
+        if !crate::watch::once() || !crate::watch::light() {
+            return;
+        }
+        let _one = one_submission();
+        let start = title(3 * PAGE, false);
+        let mut spans: Vec<_> = (0..3)
+            .map(|i| {
+                let from = start + i * PAGE;
+                (Shadow::unbacked(from as u64, memory(PAGE), PAGE as u64, false), from, from + PAGE)
+            })
+            .collect();
+        crate::watch::ask_once(&[(start, start + 3 * PAGE)]);
+        for (copy, from, _) in &spans[..2] {
+            copy.update(*from, PAGE);
+        }
+
+        // SAFETY: the test's own title memory.
+        unsafe { (spans[1].1 as *mut u8).write(42) };
+        crate::watch::wrote(spans[1].1, 1);
+        filter_clean_refreshes(&mut spans);
+        crate::watch::ask_once_end();
+
+        assert_eq!(spans.iter().map(|span| span.1).collect::<Vec<_>>(), [start + PAGE, start + 2 * PAGE]);
     }
 
     /// Whatever is written where, by the title or by us, and whichever
@@ -13195,3 +13222,4 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(None), 10_000);
     }
 }
+
