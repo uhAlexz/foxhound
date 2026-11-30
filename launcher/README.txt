@@ -1,4 +1,4 @@
-Foxhound (pre-release)
+Frosthound launcher (pre-release)
 ======================
 
 A compatibility layer that runs one Xbox Series title on Windows.
@@ -22,18 +22,20 @@ Windows 11, 1440p, Series X profile, DLSS Quality.
 
 Start
 -----
-1. Unpack the .zip anywhere. Keep Foxhound.exe and victory.exe together.
-2. Start Foxhound.exe. Windows may warn about an unknown publisher (the
+1. Unpack the .zip anywhere. Keep Frosthound.exe and victory.exe together.
+2. Start Frosthound.exe. Windows may warn about an unknown publisher (the
    programs are not signed): "More info" > "Run anyway". You can build both
    programs yourself from the source instead (see the repository's README).
 3. First start: choose the folder that holds your copy of the title. This is
-   asked once. A shortcut "Foxhound" is put on the desktop.
+   asked once. A shortcut "Frosthound" is put on the desktop. If upgrading
+   from Foxhound, your settings carry over. Use "Desktop shortcut" in the
+   launcher to make a new shortcut if you already had one.
    "Cache folder" (optional): where the translated shaders and compiled
    pipelines are kept (several GB). The default is on drive C:; choose a
    folder on another drive if C: is short of room. They are made again
    there on the next start.
-4. Choose your settings and press Play.
-   "Recommended settings" (top right) checks this PC: graphics card and
+4. Choose your settings in Graphics, Performance, and Advanced, then press
+   "Launch game". "Recommended settings" on Home checks this PC: graphics card and
    its memory, monitor resolution and refresh rate, RAM, processor threads
    and Windows' GPU scheduling. It shows what it found and what it would
    set, and sets it only if you agree. Measured on one PC (RTX 4070 SUPER

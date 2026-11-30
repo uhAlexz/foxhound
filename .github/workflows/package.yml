@@ -1,6 +1,6 @@
 name: Package
 
-# The release folder (Foxhound.exe and victory.exe), built as scripts\build-launcher.ps1 -Package
+# The release folder (Frosthound.exe and victory.exe), built as scripts\build-launcher.ps1 -Package
 # builds it, kept as an artifact of the run: for trying a branch on a PC without the build tools.
 on:
   workflow_dispatch:
@@ -31,8 +31,8 @@ jobs:
         run: .\scripts\build-launcher.ps1 -Package
       - uses: actions/upload-artifact@v4
         with:
-          name: foxhound-windows-x64
-          path: target/foxhound-windows-x64/
+          name: frosthound-windows-x64
+          path: target/frosthound-windows-x64/
           if-no-files-found: error
 
   tests:

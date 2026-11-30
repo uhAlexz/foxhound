@@ -5,6 +5,8 @@ natively on Windows from files **you** supply. foxhound is tuned for **NVIDIA RT
 DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
 stalls at scene cuts.
 
+**Frosthound** is the Windows launcher for this fork. The compatibility layer is still `victory.exe`.
+
 > **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
 > title. foxhound is not affiliated with or endorsed by the title's developer or publisher, Microsoft/Xbox,
 > NVIDIA or AMD. Official downloads come only from this repository's
@@ -15,15 +17,16 @@ stalls at scene cuts.
 
 No tools, no build, no AI assistant. You need your own copy of the title and about 10 minutes.
 
-1. Download `foxhound-windows-x64.zip` from the [latest release](https://github.com/readmet3xt-lab/foxhound/releases)
-   and unpack it anywhere. It holds `Foxhound.exe` (the launcher), `victory.exe` (the layer), a README and the
+1. Unpack the supplied `frosthound-windows-x64.zip` anywhere, or build it using the instructions below.
+   It holds `Frosthound.exe` (the launcher), `victory.exe` (the layer), a README and the
    licence. Nothing of the title and nothing of NVIDIA's is in it.
-2. Start `Foxhound.exe`. Windows may warn about an unknown publisher (the programs are not signed): "More info",
+2. Start `Frosthound.exe`. Windows may warn about an unknown publisher (the programs are not signed): "More info",
    then "Run anyway". The release notes give each file's SHA-256, and you can build both programs yourself
    (below).
 3. The first start asks once for **the folder that holds your copy of the title** (the folder with its `.exe`;
-   the folder above it is found too) and puts a shortcut "Foxhound" on the desktop.
-4. Choose your settings and press **Play**:
+   the folder above it is found too) and puts a shortcut "Frosthound" on the desktop. Existing settings carry over.
+   If you have an old Foxhound desktop shortcut, use **Desktop shortcut** in Frosthound to make a new one.
+4. Choose your settings in **Graphics**, **Performance**, and **Advanced**, then press **Launch game**:
 
    | Setting | Choices |
    |---|---|
@@ -52,7 +55,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    NVIDIA's licence does not let us ship it, so you download it once: `streamline-sdk-v2.14.16.zip` from
    <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, then in the launcher window press the
    button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`, which holds
-   `sl.interposer.dll`). A folder named `streamline` beside `Foxhound.exe` is found without asking. No other
+   `sl.interposer.dll`). A folder named `streamline` beside `Frosthound.exe` is found without asking. No other
    DLL is needed.
 
 5. Behind a loading screen the launcher translates the title's shaders (2 to 5 minutes, once per version of
@@ -90,7 +93,7 @@ You need about 30 minutes and 10 GB of free disk space.
 
    If PowerShell answers that running scripts is disabled, allow your own scripts once with
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` and start again. The folder
-   `target\foxhound-windows-x64` is what the release's .zip holds: start `Foxhound.exe` in it.
+   `target\frosthound-windows-x64` is what the release's .zip holds: start `Frosthound.exe` in it.
 
 Without the launcher: `cargo build --release --locked -p victory`, then `scripts\play-foxhound.ps1 -Exe <your
 copy's folder or .exe>` (see *Run*).
@@ -350,7 +353,7 @@ are not signed, so Windows SmartScreen warns once. Neither goes online. They rea
 write caches, logs and saves under `%LOCALAPPDATA%\victory` and settings and logs under
 `%LOCALAPPDATA%\foxhound`; the launcher also makes one desktop shortcut. Nothing else.
 
-**"My antivirus flags Foxhound.exe."** The launcher of 0.2.0-pre.2 was flagged by 3 of 68 engines on
+**"My antivirus flags the launcher."** The old Foxhound launcher of 0.2.0-pre.2 was flagged by 3 of 68 engines on
 VirusTotal (Symantec ML.Attribute.HighConfidence, Bkav and SecureAge: machine-learning and generic verdicts). It
 did things malware also does: it read F1 and F2 while another program was in front, forced its menu to the front,
 changed another program's window, made the desktop shortcut through the Windows Script Host and ended processes
@@ -432,7 +435,7 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
 
 ## Run
 
-`Foxhound.exe` (see *Quick start*) is the way meant for playing. `Foxhound.exe --play` starts at once with the
+`Frosthound.exe` (see *Quick start*) is the way meant for playing. `Frosthound.exe --play` starts at once with the
 saved settings; `--game <folder>` sets the game folder. The script below does the same from PowerShell, for
 development:
 

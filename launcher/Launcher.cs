@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Globalization;
 using System.Reflection;
@@ -31,9 +32,9 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Foxhound launcher")]
-[assembly: AssemblyProduct("Foxhound")]
-[assembly: AssemblyDescription("Settings and start for the foxhound layer")]
+[assembly: AssemblyTitle("Frosthound launcher")]
+[assembly: AssemblyProduct("Frosthound")]
+[assembly: AssemblyDescription("Settings and launcher for the Foxhound compatibility layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
 [assembly: AssemblyVersion("0.8.1.0")]
@@ -984,22 +985,29 @@ namespace Foxhound
 
     static class Theme
     {
-        public static readonly Color Back = Color.FromArgb(24, 26, 31);
-        public static readonly Color Panel = Color.FromArgb(34, 37, 44);
-        public static readonly Color Text = Color.FromArgb(232, 234, 238);
-        public static readonly Color Dim = Color.FromArgb(160, 166, 178);
-        public static readonly Color Accent = Color.FromArgb(232, 142, 48);
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+        public static readonly Color Back = Color.FromArgb(21, 27, 36);
+        public static readonly Color Rail = Color.FromArgb(17, 24, 34);
+        public static readonly Color Panel = Color.FromArgb(39, 50, 65);
+        public static readonly Color Text = Color.FromArgb(239, 246, 255);
+        public static readonly Color Dim = Color.FromArgb(173, 190, 209);
+        public static readonly Color Accent = Color.FromArgb(143, 214, 255);
         public static readonly Color Good = Color.FromArgb(120, 200, 130);
         public static readonly Font Body = Scaling.Font("Segoe UI", 9.5f);
         public static readonly Font Small = Scaling.Font("Segoe UI", 8.5f);
         public static readonly Font Head = Scaling.Font("Segoe UI Semibold", 17f);
+        public static readonly Font Title = Scaling.Font("Segoe UI Semibold", 25f);
+        public static readonly Font Semibold = Scaling.Font("Segoe UI Semibold", 10f);
 
         public static Button Button(string text, bool accent)
         {
             Button b = new Button();
             b.Text = text;
             b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderColor = accent ? Accent : Color.FromArgb(70, 75, 88);
+            b.FlatAppearance.BorderColor = accent ? Accent : Color.FromArgb(69, 87, 110);
+            b.FlatAppearance.MouseOverBackColor = accent ? Color.FromArgb(180, 229, 255) : Color.FromArgb(49, 65, 84);
             b.BackColor = accent ? Accent : Panel;
             b.ForeColor = accent ? Color.Black : Text;
             b.Font = accent ? Scaling.Font("Segoe UI Semibold", 10.5f) : Body;
@@ -1013,33 +1021,133 @@ namespace Foxhound
             l.Text = text; l.Font = font; l.ForeColor = color; l.BackColor = Color.Transparent; l.AutoSize = true;
             return l;
         }
+
+        public static void DarkCaption(Form form)
+        {
+            int enabled = 1;
+            if (DwmSetWindowAttribute(form.Handle, 20, ref enabled, sizeof(int)) != 0)
+                DwmSetWindowAttribute(form.Handle, 19, ref enabled, sizeof(int));
+        }
+
+        public static void FrostMark(Control host)
+        {
+            host.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                float center = host.Width / 2f, radius = center * .72f;
+                using (Pen p = new Pen(Accent, Math.Max(1f, center / 8f)))
+                {
+                    p.StartCap = p.EndCap = LineCap.Round;
+                    GraphicsState saved = e.Graphics.Save();
+                    e.Graphics.TranslateTransform(center, host.Height / 2f);
+                    for (int i = 0; i < 6; ++i)
+                    {
+                        e.Graphics.DrawLine(p, 0f, 0f, 0f, -radius);
+                        e.Graphics.DrawLine(p, 0f, -radius * .57f, -radius * .27f, -radius * .85f);
+                        e.Graphics.DrawLine(p, 0f, -radius * .57f, radius * .27f, -radius * .85f);
+                        e.Graphics.RotateTransform(60f);
+                    }
+                    e.Graphics.Restore(saved);
+                }
+            };
+        }
+    }
+
+    class SettingCard : Panel
+    {
+        public SettingCard(int width, int y, int height, string title, string description)
+        {
+            SetBounds(0, y, width, height);
+            BackColor = Theme.Back;
+            Label heading = Theme.Label(title, Theme.Semibold, Theme.Text);
+            heading.Location = new Point(16, 10);
+            Label detail = Theme.Label(description, Theme.Small, Theme.Dim);
+            detail.Location = new Point(16, 34);
+            Controls.AddRange(new Control[] { heading, detail });
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            base.OnPaintBackground(e);
+            if (Width < 2 || Height < 2) return;
+            int d = (int)Math.Min(Height - 1, 16 * Scaling.Dpi / 96f);
+            if (d < 1) return;
+            using (GraphicsPath path = new GraphicsPath())
+            using (Brush fill = new SolidBrush(Theme.Panel))
+            using (Pen border = new Pen(Color.FromArgb(55, 72, 92)))
+            {
+                int x = Width - 1 - d, y = Height - 1 - d;
+                path.AddArc(0, 0, d, d, 180, 90);
+                path.AddArc(x, 0, d, d, 270, 90);
+                path.AddArc(x, y, d, d, 0, 90);
+                path.AddArc(0, y, d, d, 90, 90);
+                path.CloseFigure();
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.FillPath(fill, path);
+                e.Graphics.DrawPath(border, path);
+            }
+        }
     }
 
     // The rows of options: a label, a list, and (in the F1 menu) when a change takes effect.
     class OptionsPanel : Panel
     {
+        sealed class OptionPage : Panel
+        {
+            public void ScrollRows(MouseEventArgs e) { OnMouseWheel(e); }
+        }
+
+        sealed class OptionChoice : ComboBox
+        {
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                OptionPage page = Parent == null ? null : Parent.Parent as OptionPage;
+                HandledMouseEventArgs wheel = e as HandledMouseEventArgs;
+                if (!DroppedDown && page != null && wheel != null)
+                {
+                    wheel.Handled = true;
+                    page.ScrollRows(e);
+                }
+                else base.OnMouseWheel(e);
+            }
+        }
+
         readonly Store store;
         readonly Card card;
         readonly Opt[] options;
         readonly Dictionary<string, ComboBox> boxes = new Dictionary<string, ComboBox>();
         readonly Dictionary<string, string> atStart = new Dictionary<string, string>();
+        readonly Dictionary<string, Panel> pages = new Dictionary<string, Panel>();
         bool filling;
-        public Label Hint;
+        Label hint;
         public event Action<Opt> Changed;
 
-        public OptionsPanel(Store store, Card card, bool menu, int width)
+        public OptionsPanel(Store store, Card card, bool menu, int width, Control extra = null)
         {
             this.store = store; this.card = card;
             options = Settings.Options(card);
             BackColor = Theme.Back;
             Width = width;
             int y = 0, labelWidth = 130, tagWidth = menu ? 96 : 0;
+            Dictionary<string, int> row = new Dictionary<string, int>();
+            if (!menu)
+            {
+                foreach (string page in new[] { "Graphics", "Performance", "Advanced" })
+                {
+                    Panel body = new OptionPage { Dock = DockStyle.Fill, AutoScroll = true, Visible = false };
+                    pages.Add(page, body);
+                    Controls.Add(body);
+                    row.Add(page, 0);
+                }
+                if (extra != null)
+                {
+                    pages["Advanced"].Controls.Add(extra);
+                    row["Advanced"] = extra.Height + 8;
+                }
+            }
             foreach (Opt o in options)
             {
-                Label l = Theme.Label(o.Label, Theme.Body, Theme.Text);
-                l.Location = new Point(0, y + 5);
-                Controls.Add(l);
-                ComboBox c = new ComboBox();
+                ComboBox c = menu ? new ComboBox() : new OptionChoice();
                 c.DropDownStyle = ComboBoxStyle.DropDownList;
                 c.FlatStyle = FlatStyle.Flat;
                 c.BackColor = Theme.Panel; c.ForeColor = Theme.Text; c.Font = Theme.Body;
@@ -1047,26 +1155,136 @@ namespace Foxhound
                 c.Width = width - labelWidth - tagWidth - (menu ? 10 : 0);
                 c.Items.AddRange(o.Names);
                 c.Tag = o;
+                c.AccessibleName = o.Label;
                 c.SelectedIndexChanged += OnPick;
-                c.Enter += delegate(object sender, EventArgs e) { ShowHint((Opt)((ComboBox)sender).Tag); };
-                Controls.Add(c);
                 boxes[o.Key] = c;
                 if (menu)
                 {
+                    Label l = Theme.Label(o.Label, Theme.Body, Theme.Text);
+                    l.Location = new Point(0, y + 5);
+                    Controls.Add(l);
+                    c.Enter += delegate { ShowHint(o); };
+                    Controls.Add(c);
                     Label tag = Theme.Label(o.Live ? "at once" : "after restart", Theme.Small, o.Live ? Theme.Good : Theme.Accent);
                     tag.Location = new Point(width - tagWidth, y + 6);
                     Controls.Add(tag);
+                    y += 32;
                 }
-                y += 32;
+                else
+                {
+                    string page, description;
+                    Describe(o, out page, out description);
+                    int cardWidth = width - 20;
+                    SettingCard tile = new SettingCard(cardWidth, row[page], 60, o.Label, description);
+                    c.SetBounds(cardWidth - 337, 18, 277, c.Height);
+                    int widest = 0;
+                    foreach (string name in o.Names) widest = Math.Max(widest, TextRenderer.MeasureText(name, c.Font).Width);
+                    c.DropDownWidth = Math.Max(c.Width, widest + 24);
+                    c.DrawMode = DrawMode.OwnerDrawFixed;
+                    c.ItemHeight = TextRenderer.MeasureText("Ag", c.Font).Height;
+                    c.DrawItem += DrawChoice;
+                    Button details = Theme.Button("?", false);
+                    details.AccessibleName = o.Label + " details";
+                    details.SetBounds(cardWidth - 46, 15, 30, 30);
+                    details.Click += delegate { OpenDetails(o); };
+                    tile.Controls.AddRange(new Control[] { c, details });
+                    pages[page].Controls.Add(tile);
+                    row[page] += 68;
+                }
             }
-            Hint = new Label();
-            Hint.Font = Theme.Small; Hint.ForeColor = Theme.Dim; Hint.BackColor = Theme.Back;
-            Hint.Location = new Point(0, y + 4);
-            Hint.Size = new Size(width, 64);
-            Controls.Add(Hint);
-            Height = y + 72;
+            if (menu)
+            {
+                hint = new Label();
+                hint.Font = Theme.Small; hint.ForeColor = Theme.Dim; hint.BackColor = Theme.Back;
+                hint.Location = new Point(0, y + 4);
+                hint.Size = new Size(width, 64);
+                Controls.Add(hint);
+                Height = y + 72;
+            }
             Fill();
             foreach (Opt o in options) atStart[o.Key] = store.Get(o.Key, o.Otherwise);
+        }
+
+        public void ShowPage(string page)
+        {
+            foreach (KeyValuePair<string, Panel> item in pages) item.Value.Visible = item.Key == page;
+        }
+
+        static void Describe(Opt o, out string page, out string description)
+        {
+            page = "Graphics";
+            switch (o.Key)
+            {
+                case "resolution": description = "Choose the console profile and output resolution."; return;
+                case "dlss": description = "Set the NVIDIA upscaling mode or use native rendering."; return;
+                case "framegen": description = "Choose how additional frames are generated."; return;
+                case "display": description = "Choose fullscreen, borderless, or windowed."; return;
+                case "water": description = "Adjust the cost of rendering water."; return;
+                case "ambient": description = "Adjust brightness in dark areas."; return;
+                case "fps": description = "Choose the target frame rate."; return;
+            }
+            page = "Performance";
+            switch (o.Key)
+            {
+                case "vram": description = "Adjust the graphics memory budget."; return;
+                case "textures": description = "Choose how the layer loads textures."; return;
+                case "cpu": description = "Adjust how processor work is spread across threads."; return;
+                case "copythreads": description = "Adjust the worker count for copying data."; return;
+                case "uploads": description = "Choose how changed buffer data reaches the GPU."; return;
+                case "copyback": description = "Choose how modified GPU data is read back."; return;
+                case "cardpriority": description = "Set the residency priority of buffers in GPU memory."; return;
+                case "brake": description = "Slow new allocations when system memory runs low."; return;
+                case "submitorder": description = "Choose the order used to submit work."; return;
+                case "listpriority": description = "Set the priority of command-list workers."; return;
+                case "refreshfilter": description = "Choose whether to skip spans known to be clean."; return;
+                case "viewshards": description = "Choose how descriptor view lookups are shared."; return;
+                case "pipereuse": description = "Choose whether indirect draws reuse a resolved pipeline."; return;
+                case "replaced": description = "Choose when to release replaced texture copies."; return;
+                case "commitcap": description = "Cap the layer process's committed memory."; return;
+                case "priority": description = "Set the Windows priority of the running process."; return;
+            }
+            page = "Advanced";
+            description = o.Key == "profile" ? "Use a separate set of saves and game settings." :
+                o.Key == "build" ? "Choose the release or diagnostics layer." :
+                o.Key == "log" ? "Choose how much detail is written to the log." : "Open details to learn about this setting.";
+        }
+
+        static void DrawChoice(object sender, DrawItemEventArgs e)
+        {
+            ComboBox box = (ComboBox)sender;
+            bool selected = (e.State & (DrawItemState.Selected | DrawItemState.ComboBoxEdit)) == DrawItemState.Selected;
+            using (Brush fill = new SolidBrush(selected ? Color.FromArgb(56, 78, 101) : Theme.Panel))
+                e.Graphics.FillRectangle(fill, e.Bounds);
+            if (e.Index >= 0)
+                TextRenderer.DrawText(e.Graphics, box.Items[e.Index].ToString(), e.Font, e.Bounds,
+                    box.Enabled ? Theme.Text : Theme.Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            e.DrawFocusRectangle();
+        }
+
+        void OpenDetails(Opt o)
+        {
+            using (ScaledForm form = new ScaledForm())
+            {
+                form.Text = "Frosthound — " + o.Label;
+                form.StartPosition = FormStartPosition.CenterParent;
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                form.MaximizeBox = form.MinimizeBox = false;
+                form.AutoScaleMode = AutoScaleMode.None;
+                form.BackColor = Theme.Back;
+                form.ClientSize = new Size(540, 354);
+                Label title = Theme.Label(o.Label, Theme.Head, Theme.Text);
+                title.Location = new Point(20, 16);
+                TextBox text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+                    Font = Theme.Body, BackColor = Theme.Back, ForeColor = Theme.Text, BorderStyle = BorderStyle.None, Text = HintText(o) };
+                text.SetBounds(20, 58, 500, 228);
+                Button close = Theme.Button("Close", false);
+                close.SetBounds(425, 302, 95, 34);
+                close.DialogResult = DialogResult.Cancel;
+                form.CancelButton = close;
+                form.Controls.AddRange(new Control[] { title, text, close });
+                form.ActiveControl = close;
+                form.ShowDialog(FindForm());
+            }
         }
 
         // Selections from the store; lists that cannot apply are greyed.
@@ -1096,14 +1314,16 @@ namespace Foxhound
             return n;
         }
 
-        void ShowHint(Opt o)
+        string HintText(Opt o)
         {
             string more = "";
             if (o.Key == "dlss" && !Settings.DlssUsable(store, card) || o.Key == "framegen" && !Settings.DlssUsable(store, card) && store.Get("framegen", "0") != "lossless")
                 more = Settings.SeriesS(store) ? " (Not with the Series S profile.)"
                     : !card.Nvidia && card.Gb > 0 ? " (No NVIDIA card found.)" : " (Set the Streamline folder in the launcher window first.)";
-            Hint.Text = o.Hint + more;
+            return o.Hint + more;
         }
+
+        void ShowHint(Opt o) { if (hint != null) hint.Text = HintText(o); }
 
         void OnPick(object sender, EventArgs e)
         {
@@ -1131,7 +1351,7 @@ namespace Foxhound
 
         public LoadingForm()
         {
-            Text = "Foxhound";
+            Text = "Frosthound";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false; ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1309,7 +1529,7 @@ namespace Foxhound
 
         public ControlsForm(bool overGame)
         {
-            Text = "Foxhound controls";
+            Text = "Frosthound controls";
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             ShowInTaskbar = false; TopMost = overGame; KeyPreview = true;
             StartPosition = FormStartPosition.CenterParent;
@@ -1431,7 +1651,7 @@ namespace Foxhound
 
         public MenuForm(Store store, Card card)
         {
-            Text = "Foxhound settings";
+            Text = "Frosthound settings";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false; TopMost = true; KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
@@ -1481,7 +1701,7 @@ namespace Foxhound
 
         bool Ask(string text)
         {
-            return MessageBox.Show(this, text, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return MessageBox.Show(this, text, "Frosthound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
         void Count()
@@ -1495,6 +1715,16 @@ namespace Foxhound
 
     class MainForm : ScaledForm
     {
+        readonly Dictionary<string, Button> navigation = new Dictionary<string, Button>();
+        readonly Panel home;
+        readonly Label pageTitle, pageDescription;
+        static readonly string[] pageNames = { "Home", "Graphics", "Performance", "Advanced" };
+        static readonly string[] pageDescriptions = {
+            "Set up your folders and launch your own copy of the game.",
+            "Configure the display, resolution, upscaling, and frame generation.",
+            "Tune memory use, worker threads, and GPU submission.",
+            "Set custom switches and manage diagnostics."
+        };
         readonly Store store = Store.Load();
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
@@ -1535,69 +1765,92 @@ namespace Foxhound
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
             }
-            Text = "Foxhound";
+            Text = "Frosthound";
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleMode = AutoScaleMode.None;
-            const int w = 600, x = 28;
-            Label head = Theme.Label("Foxhound", Theme.Head, Theme.Text);
-            head.Location = new Point(x, 18);
-            Label sub = Theme.Label("Runs your own copy of the title. No game files are included.", Theme.Small, Theme.Dim);
-            sub.Location = new Point(x + 2, 56);
-            int y = 88;
-            gameBox = PathRow("Game folder", x, y, w, PickGame);
-            y += 34;
-            streamlineBox = PathRow("Streamline folder", x, y, w, PickStreamline);
-            y += 34;
-            cacheBox = PathRow("Cache folder", x, y, w, PickCache);
-            y += 42;
+            const int x = 234, w = 724, top = 118, bodyHeight = 472;
+            Panel rail = new Panel { BackColor = Theme.Rail };
+            rail.SetBounds(0, 0, 208, 674);
+            Panel mark = new Panel { BackColor = Theme.Panel };
+            mark.SetBounds(18, 22, 36, 36);
+            Theme.FrostMark(mark);
+            Label brand = Theme.Label("Frosthound", Theme.Head, Theme.Text);
+            brand.Location = new Point(62, 22);
+            Label brandDetail = Theme.Label("GAME LAUNCHER", Theme.Small, Theme.Dim);
+            brandDetail.Location = new Point(63, 51);
+            Label navTitle = Theme.Label("LAUNCHER", Theme.Small, Theme.Dim);
+            navTitle.Location = new Point(21, 103);
+            Label toolsTitle = Theme.Label("TOOLS", Theme.Small, Theme.Dim);
+            toolsTitle.Location = new Point(21, 359);
+            rail.Controls.AddRange(new Control[] { mark, brand, brandDetail, navTitle, toolsTitle });
+            string[] icons = { "⌂", "▣", "ϟ", "⚙" };
+            for (int i = 0; i < pageNames.Length; ++i)
+            {
+                string name = pageNames[i];
+                navigation.Add(name, RailButton(rail, icons[i], name, 126 + 49 * i, delegate { OpenPage(name); }));
+            }
+
+            Label eyebrow = Theme.Label("FROSTHOUND / LAUNCHER", Theme.Small, Theme.Accent);
+            eyebrow.Location = new Point(x + 1, 20);
+            pageTitle = Theme.Label("", Theme.Title, Theme.Text);
+            pageTitle.Location = new Point(x, 35);
+            pageDescription = Theme.Label("", Theme.Body, Theme.Dim);
+            pageDescription.Location = new Point(x + 2, 83);
+            home = new Panel { BackColor = Theme.Back, AutoScroll = true };
+            home.SetBounds(x, top, w, bodyHeight);
+            SettingCard hero = new SettingCard(w - 20, 0, 94, "Game setup", "Point Frosthound at your game and any optional runtime files.");
+            Label legal = Theme.Label("No game files are included.", Theme.Small, Theme.Dim);
+            legal.Location = new Point(16, 58);
+            hero.Controls.Add(legal);
+            home.Controls.Add(hero);
+            gameBox = PathRow(home, "Game folder", "The folder containing the game executable.", 108, w - 20, PickGame);
+            streamlineBox = PathRow(home, "Streamline folder", "Optional NVIDIA SDK files for DLSS and Frame Generation.", 194, w - 20, PickStreamline);
+            cacheBox = PathRow(home, "Cache folder", "Where translated shaders and pipelines are stored.", 280, w - 20, PickCache);
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
-            panel = new OptionsPanel(store, card, false, w);
-            panel.Location = new Point(x, y);
-            y += panel.Height + 4;
-            Label extraLabel = Theme.Label("Further switches", Theme.Body, Theme.Text);
-            extraLabel.Location = new Point(x, y + 4);
+            SettingCard extra = new SettingCard(w - 20, 0, 152, "Further switches",
+                "One NAME=value per line, for example AMBIENT=0.6. VICTORY_ is added for you.");
+            Label extraNote = Theme.Label("These override the settings pages. See the README for available switches.", Theme.Small, Theme.Dim);
+            extraNote.Location = new Point(16, 53);
             extraBox = new TextBox();
             extraBox.Multiline = true; extraBox.ScrollBars = ScrollBars.Vertical;
-            extraBox.BackColor = Theme.Panel; extraBox.ForeColor = Theme.Text; extraBox.BorderStyle = BorderStyle.FixedSingle;
+            extraBox.BackColor = Theme.Back; extraBox.ForeColor = Theme.Text; extraBox.BorderStyle = BorderStyle.FixedSingle;
             extraBox.Font = Scaling.Font("Consolas", 9f);
-            extraBox.Location = new Point(x + 130, y); extraBox.Size = new Size(w - 130, 50);
+            extraBox.AccessibleName = "Further switches";
+            extraBox.SetBounds(16, 76, w - 52, 60);
             extraBox.Text = store.Get("extra", "").Replace("\n", "\r\n");
-            extraBox.Enter += delegate { panel.Hint.Text = "One NAME=value a line, for example AMBIENT=0.6 (VICTORY_ is put in front). The switches are described in the README and in the code where each is read. They override the lists above."; };
             extraBox.Leave += delegate { store.Set("extra", extraBox.Text.Replace("\r", "")); store.Save(); };
-            y += 60;
+            extra.Controls.AddRange(new Control[] { extraNote, extraBox });
+            panel = new OptionsPanel(store, card, false, w, extra);
+            panel.SetBounds(x, top, w, bodyHeight);
+
             status = new Label();
-            status.Font = Theme.Small; status.ForeColor = Theme.Accent;
-            status.Location = new Point(x, y); status.Size = new Size(w, 34);
-            y += 38;
-            Button play = Theme.Button("Play", true);
-            play.Location = new Point(x, y); play.Size = new Size(200, 40);
-            Button keys = Theme.Button("Controls", false);
-            keys.Location = new Point(x + 212, y + 3); keys.Width = 104;
-            keys.Click += delegate { using (ControlsForm f = new ControlsForm(false)) f.ShowDialog(this); };
+            status.Font = Theme.Small; status.ForeColor = Theme.Accent; status.BackColor = Color.Transparent;
+            status.SetBounds(x + 1, 613, 483, 36);
+            Button play = Theme.Button("▶   Launch game", true);
+            play.AccessibleName = "Launch game";
+            play.SetBounds(x + w - 220, 609, 200, 44);
             play.Click += delegate { Play(); };
-            Button shortcut = Theme.Button("Desktop shortcut", false);
-            shortcut.Location = new Point(x + 324, y + 3); shortcut.Width = 128;
-            shortcut.Click += delegate { status.Text = MakeShortcut() ? "A shortcut to this launcher is on the desktop." : "The shortcut could not be made."; };
-            Button logs = Theme.Button("Logs", false);
-            logs.Location = new Point(x + 460, y + 3); logs.Width = 64;
-            logs.Click += delegate { Directory.CreateDirectory(Store.LogDir); Process.Start("explorer.exe", "\"" + Store.LogDir + "\""); };
-            Button quit = Theme.Button("Close", false);
-            quit.Location = new Point(x + 532, y + 3); quit.Width = 68;
-            quit.Click += delegate { Close(); };
-            // Looks at the card, the monitor, the RAM and the processor, and sets the lists (after asking).
+            RailButton(rail, "⌨", "Controls", 382, delegate { using (ControlsForm f = new ControlsForm(false)) f.ShowDialog(this); });
+            RailButton(rail, "↗", "Desktop shortcut", 426, delegate
+            {
+                status.Text = MakeShortcut() ? "A shortcut to this launcher is on the desktop." : "The shortcut could not be made.";
+            });
+            RailButton(rail, "▤", "Logs", 470, delegate { Directory.CreateDirectory(Store.LogDir); Process.Start("explorer.exe", "\"" + Store.LogDir + "\""); });
+            RailButton(rail, "×", "Close", 609, delegate { Close(); });
             Button recommend = Theme.Button("Recommended settings", false);
-            recommend.Location = new Point(x + w - 176, 22); recommend.Size = new Size(176, 30);
-            recommend.Enter += delegate { panel.Hint.Text = "Checks this PC (graphics card and its memory, monitor resolution and refresh rate, RAM, processor threads, Windows' GPU scheduling) and proposes the settings for the highest frame rate that keeps the picture. Nothing changes before you agree."; };
+            recommend.SetBounds(w - 208, 26, 168, 34);
             recommend.Click += delegate
             {
                 if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = "The recommended settings are set."; }
             };
-            Controls.AddRange(new Control[] { head, sub, recommend, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
-            ClientSize = new Size(w + 2 * x, y + 62);
+            hero.Controls.Add(recommend);
+            Controls.AddRange(new Control[] { rail, eyebrow, pageTitle, pageDescription, home, panel, status, play });
+            ClientSize = new Size(982, 674);
+            OpenPage("Home");
             AcceptButton = play;
             watch.Interval = 40;
             watch.Tick += delegate { Watch(); };
@@ -1612,18 +1865,62 @@ namespace Foxhound
             panel.Fill();
         }
 
-        TextBox PathRow(string label, int x, int y, int w, Action pick)
+        protected override void OnPaintBackground(PaintEventArgs e)
         {
-            Label l = Theme.Label(label, Theme.Body, Theme.Text);
-            l.Location = new Point(x, y + 5);
+            if (ClientRectangle.Width < 1 || ClientRectangle.Height < 1) return;
+            using (Brush surface = new LinearGradientBrush(ClientRectangle, Color.FromArgb(30, 46, 64), Theme.Back, 82f))
+                e.Graphics.FillRectangle(surface, ClientRectangle);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.DarkCaption(this);
+        }
+
+        static Button RailButton(Panel rail, string icon, string title, int y, Action action)
+        {
+            Button button = Theme.Button(icon + "   " + title, false);
+            button.AccessibleName = title;
+            button.SetBounds(15, y, 178, 39);
+            button.TextAlign = ContentAlignment.MiddleLeft;
+            button.Padding = new Padding(10, 0, 0, 0);
+            button.BackColor = Theme.Rail;
+            button.FlatAppearance.BorderSize = 0;
+            button.Click += delegate { action(); };
+            rail.Controls.Add(button);
+            return button;
+        }
+
+        void OpenPage(string name)
+        {
+            foreach (KeyValuePair<string, Button> item in navigation)
+            {
+                bool selected = item.Key == name;
+                item.Value.BackColor = selected ? Theme.Panel : Theme.Rail;
+                item.Value.ForeColor = selected ? Theme.Accent : Theme.Text;
+            }
+            pageTitle.Text = name;
+            pageDescription.Text = pageDescriptions[Array.IndexOf(pageNames, name)];
+            home.Visible = name == "Home";
+            panel.Visible = name != "Home";
+            panel.ShowPage(name);
+        }
+
+        TextBox PathRow(Panel body, string label, string description, int y, int w, Action pick)
+        {
+            SettingCard tile = new SettingCard(w, y, 76, label, description);
             TextBox t = new TextBox();
-            t.ReadOnly = true; t.BackColor = Theme.Panel; t.ForeColor = Theme.Text; t.BorderStyle = BorderStyle.FixedSingle;
+            t.ReadOnly = true; t.BackColor = Theme.Back; t.ForeColor = Theme.Text; t.BorderStyle = BorderStyle.FixedSingle;
             t.Font = Theme.Body;
-            t.Location = new Point(x + 130, y + 1); t.Width = w - 130 - 96;
+            t.AccessibleName = label;
+            t.SetBounds(w - 335, 27, 228, t.Height);
             Button b = Theme.Button("Change...", false);
-            b.Location = new Point(x + w - 88, y - 1); b.Size = new Size(88, 28);
+            b.AccessibleName = "Change " + label;
+            b.SetBounds(w - 98, 21, 82, 33);
             b.Click += delegate { pick(); };
-            Controls.AddRange(new Control[] { l, t, b });
+            tile.Controls.AddRange(new Control[] { t, b });
+            body.Controls.Add(tile);
             return t;
         }
 
@@ -1647,7 +1944,7 @@ namespace Foxhound
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe))
             {
-                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds your own copy of the title (the folder with its .exe). It is asked once.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds your own copy of the title (the folder with its .exe). It is asked once.", "Frosthound", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 PickGame();
             }
             if (store.Get("shortcut_made", "0") != "1" && File.Exists(store.Get("game_exe", "")))
@@ -1687,7 +1984,7 @@ namespace Foxhound
                         status.Text = "";
                         return;
                     }
-                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Frosthound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
                 }
             }
         }
@@ -1728,7 +2025,7 @@ namespace Foxhound
         {
             using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                d.Description = "A folder for Foxhound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
+                d.Description = "A folder for Frosthound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
                 d.ShowNewFolderButton = true;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string chosen = Path.GetFullPath(d.SelectedPath);
@@ -1749,7 +2046,7 @@ namespace Foxhound
                 string found = InterposerFolder(d.SelectedPath, 3);
                 if (found == null)
                 {
-                    MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Frosthound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 store.Set("streamline_dir", found);
@@ -1764,11 +2061,11 @@ namespace Foxhound
         {
             try
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Foxhound.lnk");
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Frosthound.lnk");
                 IShellLinkW link = (IShellLinkW)new ShellLinkObject();
                 link.SetPath(Application.ExecutablePath);
                 link.SetWorkingDirectory(here);
-                link.SetDescription("Foxhound launcher");
+                link.SetDescription("Frosthound launcher");
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, false);
                 return true;
             }
@@ -1786,9 +2083,9 @@ namespace Foxhound
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
-            if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (memory != null && MessageBox.Show(this, memory, "Frosthound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             bool fetchD3d12 = D3d12Check.Missing(here);
-            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Frosthound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
                 status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside victory.exe.";
                 return;
@@ -2162,7 +2459,7 @@ namespace Foxhound
             {
                 if (!first)
                 {
-                    MessageBox.Show("Foxhound is running already (press F1 in the game for its settings).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show("Frosthound is running already (press F1 in the game for its settings).", "Frosthound", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 Application.Run(new MainForm(args));
