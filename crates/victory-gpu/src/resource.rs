@@ -2376,6 +2376,13 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
 /// Called before a submission starts, by the thread that submits.
 /// `VICTORY_TEXTURE_SWEEP=0` lets nothing go.
 #[cfg(windows)]
+/// For the memory line, of the texture sweep's last look while the card was
+/// over its line: copies of textures the title fills it found idle but held
+/// (by a list or slot of ours), the host had written, used lately, and that
+/// it let go.
+pub(crate) static SWEEP_LAST: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 pub(crate) fn let_go_idle() {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
@@ -2452,6 +2459,7 @@ pub(crate) fn let_go_idle() {
     };
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
+    let mut kept = [0u64; 3];
     let began = std::time::Instant::now();
     for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
         if bytes >= most {
@@ -2466,7 +2474,15 @@ pub(crate) fn let_go_idle() {
         let r = unsafe { &*(at as *const Resource) };
         // (Without its lock first: most were used lately or have none.)
         let used = r.host.used.load(Relaxed);
-        if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) || crate::texture::host_wrote(at) {
+        if used == 0 || !fills(&r.desc) {
+            continue;
+        }
+        if !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) {
+            kept[2] += 1;
+            continue;
+        }
+        if crate::texture::host_wrote(at) {
+            kept[1] += 1;
             continue;
         }
         let gone = {
@@ -2476,6 +2492,9 @@ pub(crate) fn let_go_idle() {
                     && std::sync::Arc::strong_count(host) == 1
                     && crate::host::references(&host.texture) == 1
             });
+            if !idle && made.is_some() {
+                kept[0] += 1;
+            }
             if idle {
                 // Under the lock: the next use must not find the staging
                 // state of the texture let go (it says "uploaded").
@@ -2502,6 +2521,11 @@ pub(crate) fn let_go_idle() {
                 first = Some(at);
             }
             crate::host::retire(host);
+        }
+    }
+    if most != u64::MAX {
+        for (i, n) in kept.into_iter().chain([went]).enumerate() {
+            SWEEP_LAST[i].store(n, Relaxed);
         }
     }
     back_to_card(&all, memory);
