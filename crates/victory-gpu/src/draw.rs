@@ -1911,6 +1911,16 @@ impl State {
             return None;
         }
         let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        self.prepare_pipeline(list, indexed, mesh, p)
+    }
+
+    fn prepare_pipeline(
+        &mut self,
+        list: &HostList,
+        indexed: bool,
+        mesh: bool,
+        p: &'static HostPipeline,
+    ) -> Option<&'static HostPipeline> {
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
             return None;
@@ -5327,7 +5337,8 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         }
-        if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+        let builder = crate::pipeline::is_builder(self.pipeline as This);
+        if builder && !crate::pipeline::builder_runs() {
             crate::pipeline::count_drop(self.pipeline as This);
             return false;
         }
@@ -5498,13 +5509,15 @@ impl State {
         // Joined to the run before it, or weighed for the frame line
         // (`crate::indirect::merge`).
         use crate::indirect::merge;
+        let reuse = indirect_pipeline_reuse();
         let call = merge::Call {
             calls: list.title_calls(),
             rebinds: self.rebinds(),
             kind,
             pipeline: p.pso.as_raw() as usize,
             single: max == 1 && count.is_none(),
-            alone: crate::pipeline::is_builder(self.pipeline as This) || kind == MESH && mesh_test() == 2,
+            alone: (if reuse { builder } else { crate::pipeline::is_builder(self.pipeline as This) })
+                || kind == MESH && mesh_test() == 2,
             clamped,
             epoch: list.epoch(),
             buffer: bounded.as_raw() as usize,
@@ -5547,6 +5560,7 @@ impl State {
         merge::count(verdict, joined);
         if !joined {
             let ran = match kind {
+                DRAW | INDEXED | MESH if reuse => self.prepare_pipeline(list, kind == INDEXED, kind == MESH, p).is_some(),
                 DRAW | INDEXED => self.prepare(list, kind == INDEXED).is_some(),
                 MESH => self.prepare_for(list, false, true).is_some(),
                 DISPATCH => self.bind(list, p, true),
@@ -5679,6 +5693,13 @@ mod thread_tests {
         assert_eq!(dispatch_groups([32, 1, 1], [32, 1, 1]), [1, 1, 1]);
         assert_eq!(dispatch_groups([0, 12, 9], [64, 4, 4]), [0, 3, 3]);
     }
+}
+
+/// `VICTORY_INDIRECT_PIPELINE_REUSE=1`: on the thin path, an indirect
+/// draw binds the pipeline already resolved for that same draw.
+fn indirect_pipeline_reuse() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_INDIRECT_PIPELINE_REUSE") && crate::list::thin::on())
 }
 
 /// The host command signature for one argument of `kind` with records
