@@ -523,6 +523,18 @@ namespace Foxhound
                     new string[] { "raised", "normal" },
                     new string[] { "Raised with the other helpers (tested)", "Normal (experimental)" },
                     "Normal: the eight threads that translate command lists run at normal priority, so on a 6-core processor they do not stand in front of the thread each frame waits for. Untested; compare its log with a Raised run."),
+                new Opt("refreshfilter", "Refresh check", false, "off",
+                    new string[] { "off", "on" },
+                    new string[] { "Off (tested)", "Skip known-clean copies first (experimental)" },
+                    "On: before the copy threads refresh the game's buffers each frame, the copies already known to be unchanged are left out (about 88% of them on a 16 GB Ryzen 5 PC, 11 ms a frame). Untested; if the picture shows old or wrong surfaces, set it back."),
+                new Opt("viewshards", "View lookups", false, "one",
+                    new string[] { "one", "shards" },
+                    new string[] { "One shared table (tested)", "Split tables (experimental)" },
+                    "Split: lookups of the game's resource views go to separately locked tables, so threads stop waiting on one lock (waits of up to half a second per 5 s were seen). Untested; compare its log with a run set to One."),
+                new Opt("pipereuse", "Indirect draws", false, "off",
+                    new string[] { "off", "reuse" },
+                    new string[] { "Look up each pipeline (tested)", "Reuse the pipeline found (experimental)" },
+                    "Reuse: within one indirect draw, the pipeline already found is used again instead of being looked up each time. Untested; if models look wrong, set it back."),
                 new Opt("replaced", "Replaced texture copies", false, "keep",
                     new string[] { "keep", "letgo" },
                     new string[] { "Keep (tested)", "Let go once idle (experimental)" },
@@ -576,7 +588,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_COMMIT_CAP_MB", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
+            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_COMMIT_CAP_MB", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_REFRESH_FILTER", "VICTORY_VIEW_SHARDS", "VICTORY_INDIRECT_PIPELINE_REUSE", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -642,6 +654,9 @@ namespace Foxhound
             if (s.Get("submitorder", "default") == "placedreads") env["VICTORY_PLACED_READS"] = "1";
             if (s.Get("listpriority", "raised") == "normal") env["VICTORY_LIST_NORMAL"] = "1";
             if (s.Get("replaced", "keep") == "letgo") env["VICTORY_LET_GO_SUPERSEDED"] = "1";
+            if (s.Get("refreshfilter", "off") == "on") env["VICTORY_REFRESH_FILTER"] = "1";
+            if (s.Get("viewshards", "one") == "shards") env["VICTORY_VIEW_SHARDS"] = "1";
+            if (s.Get("pipereuse", "off") == "reuse") env["VICTORY_INDIRECT_PIPELINE_REUSE"] = "1";
             if (s.Get("commitcap", "off") == "20gb") env["VICTORY_COMMIT_CAP_MB"] = "20480";
             if (s.Get("brake", "on") == "on") env["VICTORY_COMMIT_BRAKE_MB"] = "1024";
             if (s.Get("copyback", "all") == "gpuonly") env["VICTORY_GPU_ONLY_MB"] = "4";
