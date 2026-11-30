@@ -108,6 +108,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
         game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
         gpu_only_left_mib = crate::shadow::GPU_ONLY_LEFT.load(Ordering::Relaxed) >> 20,
+        pc_textures_live_mib = crate::resource::IN_PC_LIVE.load(Ordering::Relaxed) >> 20,
         host_lists = crate::host::ALIVE[0].load(Ordering::Relaxed),
         list_scratch_mib = crate::host::ALIVE[2].load(Ordering::Relaxed) >> 20,
         list_other_uploads_mib = crate::host::ALIVE[7].load(Ordering::Relaxed) >> 20,

@@ -1284,6 +1284,8 @@ pub(crate) struct HostTexture {
     /// The texture's flags (asked once: the runtime takes 100 ns to say, and
     /// every texture of every draw is asked about).
     flags: u32,
+    /// In a heap of the PC's memory ([`in_pc_heap`]): counted in [`IN_PC_LIVE`] while it lives.
+    in_pc: bool,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -2765,6 +2767,10 @@ impl HostTexture {
         let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
+        let in_pc = in_pc_heap(&texture);
+        if in_pc {
+            IN_PC_LIVE.fetch_add(bytes, Relaxed);
+        }
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
@@ -2777,6 +2783,7 @@ impl HostTexture {
             holds: Default::default(),
             ahead: crate::texture::ahead::fresh(),
             flags,
+            in_pc,
         }
     }
 
@@ -2796,6 +2803,7 @@ impl HostTexture {
             bytes: 0,
             filled: false,
             tiled: Some(tiled),
+            in_pc: false,
             base: 0,
             serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             grown: Default::default(),
@@ -2812,6 +2820,9 @@ impl Drop for HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         HOST_TEXTURES[0].fetch_sub(1, Relaxed);
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
+        if self.in_pc {
+            IN_PC_LIVE.fetch_sub(self.bytes, Relaxed);
+        }
         if self.filled {
             KINDS[0].fetch_sub(1, Relaxed);
             KINDS[1].fetch_sub(self.bytes, Relaxed);
@@ -2900,9 +2911,23 @@ pub(crate) fn textures_in_pc() -> bool {
 
 /// Whether a texture may be made in the PC's memory now ([`textures_in_pc`]):
 /// `memory` as [`crate::host::Host::video_memory`] gives it.
+///
+/// On a [`crate::residency::tight_host_ram`] PC the line is held against the
+/// textures alive in the PC's memory ([`IN_PC_LIVE`]), not all of the shared
+/// memory: on a 16 GB PC with a 6 GB card the title's buffers alone held
+/// 6 GB of it, so against the 2 GB line no texture could go there and faces
+/// and models stayed black.
 #[cfg(windows)]
 pub(crate) fn pc_room(memory: Option<[u64; 4]>) -> bool {
-    textures_in_pc() && memory.is_some_and(|[_, _, budget, used]| budget > 0 && used < crate::residency::pc_texture_line(budget))
+    textures_in_pc()
+        && memory.is_some_and(|[_, _, budget, used]| {
+            let pc = if crate::residency::tight_host_ram() {
+                IN_PC_LIVE.load(std::sync::atomic::Ordering::Relaxed)
+            } else {
+                used
+            };
+            budget > 0 && used < budget && pc < crate::residency::pc_texture_line(budget)
+        })
 }
 
 #[cfg(windows)]
@@ -2935,6 +2960,10 @@ fn in_pc_heap(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) ->
     unsafe { texture.GetHeapProperties(Some(&raw mut props), None) }
         .is_ok_and(|()| props.Type == D3D12_HEAP_TYPE_CUSTOM && props.MemoryPoolPreference == D3D12_MEMORY_POOL_L0)
 }
+
+/// Bytes of the host textures alive in the PC's memory ([`HostTexture::in_pc`]).
+#[cfg(windows)]
+pub(crate) static IN_PC_LIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Textures made in the PC's memory ([`in_pc`]) since the start: count, bytes.
 #[cfg(windows)]
