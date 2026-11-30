@@ -130,6 +130,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         brakes = BRAKES.load(Ordering::Relaxed),
         braked_s = BRAKED_MS.load(Ordering::Relaxed) / 1000,
         title_refused = TITLE_REFUSED[0].load(Ordering::Relaxed),
+        send_spare_mib = crate::host::send_spare_bytes() >> 20,
         windows = window[0],
         windows_mib = window[1] >> 20,
         windows_copied_mib = window[2] >> 20,

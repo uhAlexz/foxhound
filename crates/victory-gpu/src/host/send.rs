@@ -119,9 +119,30 @@ unsafe impl Send for Memory {}
 /// What submissions that have run gave back.
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 
-/// At most this much is kept (of the card's memory, with [`on_card`]).
+/// At most this much is kept (of the card's memory, with [`on_card`]);
+/// under memory pressure or while braking, 128 MiB: upload memory is the
+/// PC's, and counts against its commit.
 fn kept() -> u64 {
-    if on_card() { 256 << 20 } else { 768 << 20 }
+    let most = if on_card() { 256 << 20 } else { 768 << 20 };
+    if crate::residency::pressured() || crate::residency::braking() { most.min(128 << 20) } else { most }
+}
+
+/// The bytes kept for the next submissions' sends.
+pub(super) fn spare_bytes() -> u64 {
+    SPARE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|m| m.size).sum()
+}
+
+/// Lets what is kept past [`kept`] go, largest first.
+pub(super) fn trim() {
+    let mut dropped = Vec::new();
+    {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        spare.sort_by_key(|m| std::cmp::Reverse(m.size));
+        while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
+            dropped.push(spare.remove(0));
+        }
+    }
+    drop(dropped);
 }
 
 /// Whether the memory lies in the card's memory, written by the CPU through

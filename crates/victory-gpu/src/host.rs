@@ -491,6 +491,7 @@ fn sweep() {
     if crate::residency::pressured() || crate::residency::braking() {
         trim_spare_chunks();
         trim_list_uploads();
+        send::trim();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
     crate::pipeline::trim_library();
@@ -2765,6 +2766,11 @@ fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<ListUpload> 
     let (buffer, data) = if shared { host.shared_buffer(make_size)? } else { host.upload_buffer(make_size)? };
     name(&buffer, || format!("list upload {make_size:#x}"));
     Some(ListUpload { buffer, data: data as usize, size: make_size, shared })
+}
+
+/// For the memory line: bytes of upload memory kept for submissions' sends.
+pub(crate) fn send_spare_bytes() -> u64 {
+    send::spare_bytes()
 }
 
 /// Under pressure or while braking: the pooled list upload buffers past
