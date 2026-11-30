@@ -10,7 +10,9 @@
 //!
 //! A thread of low priority makes them while the title shows its logos and keeps some in
 //! store afterwards (`VICTORY_BUFFERS_AHEAD=<n>`: that many at first, at most 1024 kept
-//! afterwards; default 4096; `0`: none, every buffer is made when it is asked for, as before).
+//! afterwards; default 4096, 1024 on a PC with 16 GB or less; `0`: none, every buffer is made
+//! when it is asked for, as before). Under memory pressure or while braking the store is not
+//! refilled: what the CPU maps is the PC's memory, and counts against its commit.
 //! A buffer taken from here is what [`crate::host::Host::shared_buffer`] or
 //! [`crate::host::Host::uav_buffer`] would have made then: new, zeroed, its memory there.
 
@@ -47,7 +49,8 @@ static TAKEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 fn first() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("VICTORY_BUFFERS_AHEAD").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(4096).min(16384)
+        std::env::var("VICTORY_BUFFERS_AHEAD").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(if crate::residency::tight_host_ram() { KEPT } else { 4096 })
+            .min(16384)
     })
 }
 
@@ -131,7 +134,8 @@ fn fill() {
         // textures need (seven tenths of the budget; the title's own copies stop at eight).
         let card_room = card_wanted
             && host.video_memory().is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * 70);
-        let (more_shared, more_card) = (shared < want, card < want && card_room);
+        let held = crate::residency::pressured() || crate::residency::braking();
+        let (more_shared, more_card) = (shared < want && !held, card < want && card_room);
         if !more_shared && !more_card {
             if !said && shared >= want && (card >= want || !card_room) && card_wanted {
                 said = true;
