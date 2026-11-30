@@ -106,6 +106,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut own).cast(), own.cb) };
     let video = crate::host::host().and_then(|h| h.video_memory_groups());
     let [card, shared] = video.unwrap_or_default();
+    let window = crate::shadow::window_ledger();
     tracing::info!(
         frame = crate::frame::current(),
         ram_total_mib = status.ullTotalPhys >> 20,
@@ -129,6 +130,10 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         brakes = BRAKES.load(Ordering::Relaxed),
         braked_s = BRAKED_MS.load(Ordering::Relaxed) / 1000,
         title_refused = TITLE_REFUSED[0].load(Ordering::Relaxed),
+        windows = window[0],
+        windows_mib = window[1] >> 20,
+        windows_copied_mib = window[2] >> 20,
+        windows_asked_mib = window[3] >> 20,
         placed_copies = crate::resource::PLACED_CENSUS[0].load(Ordering::Relaxed),
         placed_copies_mib = crate::resource::PLACED_CENSUS[1].load(Ordering::Relaxed) >> 20,
         overlapped_copies = crate::resource::PLACED_CENSUS[2].load(Ordering::Relaxed),

@@ -3394,6 +3394,27 @@ mod stale_tests {
 /// bytes.
 static LET_GO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// For every memory line, of the windows outside buffers alive: how many,
+/// their bytes, the bytes of their pages ever copied from title memory, the
+/// bytes between the lowest and highest address asked for in each. Much
+/// less copied or asked than held: a smaller grid (`VICTORY_WINDOW_KB`)
+/// would hold less. A window whose copy record is busy counts as copied.
+pub(crate) fn window_ledger() -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+    for s in loose.values() {
+        out[0] += 1;
+        out[1] += s.len;
+        out[2] += match s.copied.try_lock() {
+            Ok(copied) => (copied.pages.iter().filter(|&&at| at != 0).count() as u64 * PAGE as u64).min(s.len),
+            Err(_) => s.len,
+        };
+        let low = s.asked[0].load(Ordering::Relaxed);
+        out[3] += s.asked[1].load(Ordering::Relaxed).saturating_sub(low);
+    }
+    out
+}
+
 /// For the memory line: the windows let go since the start and their
 /// bytes, and of the bytes of the windows alive, how many lie between the
 /// lowest and the highest address ever asked for in each.
