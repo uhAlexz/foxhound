@@ -490,6 +490,7 @@ fn sweep() {
     crate::residency::refresh();
     if crate::residency::pressured() || crate::residency::braking() {
         trim_spare_chunks();
+        trim_list_uploads();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
     crate::pipeline::trim_library();
@@ -2766,11 +2767,28 @@ fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<ListUpload> 
     Some(ListUpload { buffer, data: data as usize, size: make_size, shared })
 }
 
+/// Under pressure or while braking: the pooled list upload buffers past
+/// [`LIST_UPLOAD_POOL_PRESSURED`] go.
+fn trim_list_uploads() {
+    let dropped: Vec<ListUpload> = {
+        let mut pool = LIST_UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dropped = Vec::new();
+        while pool.1 > LIST_UPLOAD_POOL_PRESSURED
+            && let Some(u) = pool.0.pop()
+        {
+            pool.1 = pool.1.saturating_sub(u.size);
+            dropped.push(u);
+        }
+        dropped
+    };
+    drop(dropped);
+}
+
 fn give_list_uploads(uploads: Vec<ListUpload>) {
     if uploads.is_empty() {
         return;
     }
-    let limit = if crate::residency::pressured() {
+    let limit = if crate::residency::pressured() || crate::residency::braking() {
         LIST_UPLOAD_POOL_PRESSURED
     } else {
         LIST_UPLOAD_POOL_LIMIT
