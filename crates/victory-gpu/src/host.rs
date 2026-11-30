@@ -4936,9 +4936,14 @@ impl Host {
     }
 
     /// An allocator and a closed list for a prelude.
+    ///
+    /// Refused for want of memory (the PC's shared with the card at its
+    /// budget: every caller ends the run without one, run B of 30 Nov):
+    /// spare memory is let go and it is asked again, up to four times
+    /// 100 ms apart.
     fn make_prelude(&self) -> Option<Prelude> {
         // SAFETY: plain object creation.
-        let made: windows::core::Result<Prelude> = unsafe {
+        let make = || unsafe {
             (|| {
                 let allocator: ID3D12CommandAllocator =
                     self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -4949,6 +4954,22 @@ impl Host {
                 Ok((allocator, list))
             })()
         };
+        let mut made: windows::core::Result<Prelude> = make();
+        let mut tries = 0;
+        while let Err(e) = &made
+            && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+            && tries < 4
+        {
+            tries += 1;
+            if tries == 1 {
+                tracing::warn!(error = %e, "no host list for a prelude for want of memory: spare memory let go, asked again");
+            }
+            trim_spare_chunks();
+            trim_list_uploads();
+            send::trim();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            made = make();
+        }
         LISTS[1].fetch_add(1, Ordering::Relaxed);
         match made {
             Ok(prelude) => {
