@@ -548,6 +548,10 @@ namespace Foxhound
                     new string[] { "4096", "1024", "256" },
                     new string[] { "4 MB each (tested)", "1 MB each (experimental)", "256 KB each (experimental)" },
                     "The size of each copy Foxhound makes of the game's memory outside its buffers. Each one is GPU memory in PC RAM. In the run that crashed, these copies held 4.6 GB but only 2.6 GB of it was ever asked for. Smaller copies hold less but there are more of them. With 1 MB or 256 KB, a copy read from an address onward also starts near that address instead of 4 MB below it. Untested; if models or the picture break, set it back."),
+                new Opt("readtrack", "Texture read tracking", false, "off",
+                    new string[] { "off", "on" },
+                    new string[] { "Off (tested)", "On (experimental)" },
+                    "Shaders note which textures they read. While the card's memory is full, a texture nothing has read for about 3 seconds gives up its room, so what is on screen loads first. One read again comes back within a second or two and may show black meanwhile. The notes cost some GPU time, and the first start with it on translates every shader again. Untested; if textures flicker or go black, set it back."),
                 new Opt("commitcap", "Memory cap", false, "off",
                     new string[] { "off", "20gb" },
                     new string[] { "Off (as before)", "20 GB for the game (experimental)" },
@@ -597,7 +601,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_COMMIT_CAP_MB", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_REFRESH_FILTER", "VICTORY_VIEW_SHARDS", "VICTORY_INDIRECT_PIPELINE_REUSE", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
+            "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_COMMIT_CAP_MB", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_READ_TRACKING", "VICTORY_REFRESH_FILTER", "VICTORY_VIEW_SHARDS", "VICTORY_INDIRECT_PIPELINE_REUSE", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -668,6 +672,7 @@ namespace Foxhound
                 env["VICTORY_WINDOW_KB"] = s.Get("windowgrid", "4096");
                 env["VICTORY_WINDOW_TAILS"] = "1";
             }
+            if (s.Get("readtrack", "off") == "on") env["VICTORY_READ_TRACKING"] = "1";
             if (s.Get("refreshfilter", "off") == "on") env["VICTORY_REFRESH_FILTER"] = "1";
             if (s.Get("viewshards", "one") == "shards") env["VICTORY_VIEW_SHARDS"] = "1";
             if (s.Get("pipereuse", "off") == "reuse") env["VICTORY_INDIRECT_PIPELINE_REUSE"] = "1";
@@ -1256,6 +1261,7 @@ namespace Foxhound
                 case "viewshards": description = "Choose how descriptor view lookups are shared."; return;
                 case "pipereuse": description = "Choose whether indirect draws reuse a resolved pipeline."; return;
                 case "ownership": description = "Choose which game memory the GPU reads in place."; return;
+                case "readtrack": description = "Choose whether textures nothing reads give up card memory."; return;
                 case "replaced": description = "Choose when to release replaced texture copies."; return;
                 case "commitcap": description = "Cap the layer process's committed memory."; return;
                 case "priority": description = "Set the Windows priority of the running process."; return;

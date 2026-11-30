@@ -61,6 +61,13 @@ pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
+/// The root UAV `u<SLOT_READS>` in [`ROOT_CBV_SPACE`] of a pixel or compute
+/// shader that picks views from the heap at an index it computes, with
+/// `VICTORY_READ_TRACKING=1`: [`SLOT_STRIDES_COUNT`] dwords, the shader
+/// stores 1 at the dword of each heap slot it takes a view from, and the
+/// host reads and clears them to learn which slots shaders read (the card
+/// keeps the textures of those; the others can go while it is full).
+pub const SLOT_READS: u8 = 251;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address

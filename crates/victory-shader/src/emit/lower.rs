@@ -307,6 +307,9 @@ struct Lower<'a> {
     /// Element strides read from the host's table by heap slot
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
     strides: HashMap<(usize, Site, u8), V>,
+    /// Heap slot reads noted ([`super::shader::SLOT_READS`]), by block and
+    /// descriptor load.
+    reads: HashSet<(usize, Site, u8)>,
     /// Blocks splitting the edge from one IR block to another.
     edges: HashMap<(usize, usize), usize>,
     /// Per IR block: a `done` export is behind every lane entering it.
@@ -1432,6 +1435,13 @@ fn own_bits_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_OWN_BITS").is_none_or(|v| v != "0"))
 }
 
+/// `VICTORY_READ_TRACKING=1`: pixel and compute shaders note the heap slots
+/// they take views from ([`super::shader::SLOT_READS`]); off by default.
+fn read_tracking() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_READ_TRACKING").is_some_and(|v| v == "1"))
+}
+
 /// What the translator was told of the host, for a cache's key: the widest
 /// wave, the view heap's limit, where the raw twins of its views start, and
 /// what it writes for the console's own hardware.
@@ -2030,6 +2040,7 @@ impl<'a> Lower<'a> {
             },
             handles: HashMap::new(),
             strides: HashMap::new(),
+            reads: HashSet::new(),
             edges: HashMap::new(),
             exported: vec![false; p.blocks.len()],
             rpo: vec![usize::MAX; p.blocks.len()],
@@ -8449,7 +8460,8 @@ impl<'a> Lower<'a> {
             .scalar
             .get(&load)
             .ok_or("an untracked descriptor load")?;
-        match self.x.native.layout.get(a.param).map(|p| p.root) {
+        let root = self.x.native.layout.get(a.param).map(|p| p.root);
+        match root {
             Some(RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap) => {}
             _ => return Err("a descriptor outside the heaps"),
         }
@@ -8479,7 +8491,36 @@ impl<'a> Lower<'a> {
             addr = self.s.m.bin(c, Bin::Add, addr, so);
         }
         let shift = self.s.m.i32(if sampler { 4 } else { 5 });
-        Ok(self.s.m.bin(c, Bin::LShr, addr, shift))
+        let index = self.s.m.bin(c, Bin::LShr, addr, shift);
+        if root == Some(RootType::ResourceHeap)
+            && !sampler
+            && read_tracking()
+            && matches!(self.x.native.stage, HwStage::Ps | HwStage::Cs)
+            && self.reads.insert((c, load, first))
+        {
+            self.note_read(index);
+        }
+        Ok(index)
+    }
+
+    /// Stores 1 at heap slot `index`'s dword of the host's notes of the
+    /// slots shaders read ([`super::shader::SLOT_READS`]).
+    fn note_read(&mut self, index: V) {
+        let c = self.cur;
+        // Inside the notes whatever the index: a root view has no bounds.
+        let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
+        let i32t = self.s.t.i32;
+        let slot = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
+        self.s.m.tag(slot, Tag::Clamp);
+        let two = self.s.m.i32(2);
+        let byte = self.s.m.bin(c, Bin::Shl, slot, two);
+        let h = self.s.root_uav_handle(super::shader::SLOT_READS);
+        let iu = self.s.m.undef(self.s.t.i32);
+        let one = self.s.m.i32(1);
+        let mask = self.s.m.i8(1);
+        let align = self.s.m.i32(4);
+        let void = self.s.t.void;
+        self.s.op(c, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[h, byte, iu, one, iu, iu, iu, mask, align]);
     }
 
     fn valu(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {

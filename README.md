@@ -47,6 +47,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
 | Memory cap | Off; 20 GB (`VICTORY_COMMIT_CAP_MB=20480`): a job object caps the process's commit, so the title is refused memory before the PC runs out (experimental) |
 | Replaced texture copies | Keep; let go once idle (`VICTORY_LET_GO_SUPERSEDED=1`): the host copy of a placed texture a newer placement over the same title memory replaced goes after 2 s unused (experimental) |
 | Address windows | 4 MB each; 1 MB or 256 KB each (`VICTORY_WINDOW_KB=1024` or `256`): the host copies of title memory outside buffers are cut on a finer grid, and a copy read from an address onward starts near it (`VICTORY_WINDOW_TAILS=1`, set with them), holding less of the PC's memory shared with the card (experimental) |
+| Texture read tracking | Off; On (`VICTORY_READ_TRACKING=1`): shaders note the heap slots they read, and while the card is full a texture picked by index that nothing read for 3 s gives up its room (experimental; shaders are translated again) |
 | Submission order | Default; placed order (`VICTORY_PLACED_ORDER=1`), or that and placed reads (`VICTORY_PLACED_READS=1`): a submission behind a small copy placed in a list no longer waits for the card (experimental) |
 | Listing threads priority | Raised with the other helpers; normal (`VICTORY_LIST_NORMAL=1`): the listing threads are left out of `VICTORY_HELPER_PRIORITY` (experimental) |
    | Process priority, Log, further switches | as named |

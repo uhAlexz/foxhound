@@ -3149,6 +3149,62 @@ impl HostHeap {
         true
     }
 
+    /// Makes host slot `index` null again for want of reads
+    /// (`VICTORY_READ_TRACKING`): it keeps no texture then, and the sweep
+    /// can let the texture go. True if it was made.
+    pub(crate) fn texture_slot_unread(&self, index: u32) -> bool {
+        let _made = self.made.lock(index);
+        if self.made.get(index).is_none_or(|key| key == 0) {
+            return false;
+        }
+        self.unmake(index);
+        true
+    }
+
+    /// Whether a draw read slot `index` through a table lately: such reads
+    /// are not noted as reads by index (`VICTORY_READ_TRACKING`).
+    pub(crate) fn texture_slot_read_by_table(&self, index: u32, frame: u64) -> bool {
+        self.tabled_lately(index, frame)
+    }
+
+    /// With `VICTORY_READ_TRACKING=1`: the slots made from a texture the
+    /// title fills that no shader read for `unread` samples are due, so that
+    /// the pass makes them null and their textures can go. Once a sample,
+    /// over all slots. Returns how many.
+    pub(crate) fn texture_slots_unread(&self, frame: u64, unread: u64) -> usize {
+        static LOOKED: AtomicU64 = AtomicU64::new(0);
+        if self.sampler || !crate::reads::on() {
+            return 0;
+        }
+        let sample = crate::reads::COUNTS[0].load(Ordering::Relaxed);
+        if LOOKED.swap(sample, Ordering::Relaxed) == sample {
+            return 0;
+        }
+        let slots: Vec<u32> = (0..self.count)
+            .filter(|&index| {
+                let Some(key) = self.made.get(index).filter(|&key| key != 0) else {
+                    return false;
+                };
+                if crate::reads::unread_samples(index).is_none_or(|n| n < unread) || self.tabled_lately(index, frame) {
+                    return false;
+                }
+                match view_at(key as u32, (key >> 32) as u32) {
+                    Some(View::Placed(false, ..)) => true,
+                    Some(View::Shader(object, _)) => crate::resource::title_fills(object as crate::object::This),
+                    _ => false,
+                }
+            })
+            .collect();
+        if slots.is_empty() {
+            return 0;
+        }
+        let mut textures = self.queue(super::queue_site::MADE_DUE);
+        for &slot in &slots {
+            textures.changed(slot, frame, frame + 1);
+        }
+        slots.len()
+    }
+
     /// Whether host slot `index` shows the placed texture the title's record
     /// at `handle` views, by an earlier view of it.
     pub(crate) fn texture_slot_shows_other(&self, index: u32, handle: u64) -> bool {

@@ -2272,6 +2272,24 @@ impl State {
                 }
             }
             for &(slot, param) in &stage.root_uavs {
+                if slot == victory_shader::emit::SLOT_READS {
+                    // Ours: where shaders note the heap slots they read
+                    // (`VICTORY_READ_TRACKING`).
+                    let Some(gpu) = crate::reads::gpu() else {
+                        once!("a shader notes the heap slots it reads, without a buffer for the notes: the draw is dropped");
+                        return false;
+                    };
+                    // SAFETY: an open list; the buffer lives as long as the
+                    // process.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootUnorderedAccessView(param, gpu);
+                        } else {
+                            l.SetGraphicsRootUnorderedAccessView(param, gpu);
+                        }
+                    }
+                    continue;
+                }
                 if slot == victory_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
                     if let Some(m) = &memory {
@@ -3251,6 +3269,11 @@ impl State {
             if room {
                 host.texture_slots_room(frame);
             }
+            // Without room: the slots of textures no shader read lately
+            // are due, to give up their room (`VICTORY_READ_TRACKING`).
+            if !room {
+                host.texture_slots_unread(frame, crate::reads::UNREAD);
+            }
             // Slots whose texture's memory the runtime mapped, unmapped or
             // wrote since the last pass are due again.
             host.texture_slots_remapped(frame);
@@ -3517,6 +3540,21 @@ impl State {
                 outcome(slot_outcome::NOTHING);
                 HEAP_TEXTURE_NOTHING[0].fetch_add(1, Ordering::Relaxed);
                 tells.tell(index, write, Told::Done(None));
+                continue;
+            }
+            // With the card full, a slot no shader read lately
+            // (`VICTORY_READ_TRACKING=1`) gets no texture, and one made is
+            // made null so that its texture can go: the room goes to the
+            // textures of what is on screen. Looked at again later; once a
+            // shader reads it again it is made again.
+            if !room
+                && crate::reads::unread_samples(index).is_some_and(|n| n >= crate::reads::UNREAD)
+                && !rest(0, || host.texture_slot_read_by_table(index, frame))
+            {
+                let unmade = rest(0, || host.texture_slot_unread(index));
+                crate::reads::COUNTS[if unmade { 2 } else { 3 }].fetch_add(1, Ordering::Relaxed);
+                outcome(slot_outcome::HELD);
+                tells.tell(index, write, Told::Later(frame, most));
                 continue;
             }
             // From here on a host texture is made: not without room. The
