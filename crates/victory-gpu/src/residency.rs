@@ -20,8 +20,58 @@ static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
 
+/// When [`log_memory`] last wrote its line ([`crate::host::coarse_ms`]).
+static MEMORY_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// One line of what Windows says of the PC's and this process's memory and
+/// what the layer holds of it, said `when`; at most once in `every_ms`.
+/// Written for a PC that runs out (a 16 GB one): every 5 s under
+/// [`tight_host_ram`] or pressure, at an allocation Windows refuses and at
+/// a host GPU failure, so the log's end names what ran out.
+pub(crate) fn log_memory(when: &str, every_ms: u64) {
+    let now = crate::host::coarse_ms().max(1);
+    let last = MEMORY_LOGGED_AT.load(Ordering::Relaxed);
+    if (last != 0 && now < last.saturating_add(every_ms))
+        || MEMORY_LOGGED_AT
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    let Some(status) = memory_status() else { return };
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: the API fills a correctly sized structure of plain numbers.
+    let mut own: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    own.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: as above, for this process.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut own).cast(), own.cb) };
+    let video = crate::host::host().and_then(|h| h.video_memory_groups());
+    let [card, shared] = video.unwrap_or_default();
+    tracing::info!(
+        frame = crate::frame::current(),
+        ram_total_mib = status.ullTotalPhys >> 20,
+        ram_free_mib = status.ullAvailPhys >> 20,
+        commit_limit_mib = status.ullTotalPageFile >> 20,
+        commit_free_mib = status.ullAvailPageFile >> 20,
+        address_free_gib = status.ullAvailVirtual >> 30,
+        process_private_mib = own.PrivateUsage as u64 >> 20,
+        process_in_ram_mib = own.WorkingSetSize as u64 >> 20,
+        card_budget_mib = card[0] >> 20,
+        card_used_mib = card[1] >> 20,
+        shared_budget_mib = shared[0] >> 20,
+        shared_used_mib = shared[1] >> 20,
+        buffer_mirror_span_mib = crate::shadow::live_span_bytes() >> 20,
+        texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
+        spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
+        game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
+        "memory ({when})"
+    );
+}
+
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+        log_memory("Windows refused an allocation: not enough memory", 1000);
         RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
     }
 }
@@ -177,6 +227,9 @@ pub(crate) fn refresh() {
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
+    if was || tight_host_ram() {
+        log_memory("every 5 s on a 16 GB PC or under pressure", 5000);
+    }
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {
         PRESSURED.store(pressure, Ordering::Relaxed);
