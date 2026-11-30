@@ -794,6 +794,7 @@ impl View {
         };
         if at.Value.is_null() {
             tracing::warn!(error = %std::io::Error::last_os_error(), n, "physical pages not mapped for a write");
+            victory_gpu::title_memory_refused(len, "physical pages for a write");
             return None;
         }
         let view = View { at, len };
@@ -2012,6 +2013,7 @@ fn show_as(base: usize, len: usize, slice: &Slice, own: bool, quiet: bool) -> bo
             error = %std::io::Error::last_os_error(),
             "mapping physical pages failed (not a placeholder?)"
         );
+        victory_gpu::title_memory_refused(len, "a view of physical pages");
         return false;
     }
     if !slice.section.commit_shown(slice.index, base, len) {
@@ -2039,6 +2041,7 @@ fn commit(base: usize, len: usize) -> bool {
 /// `crashes.log`, since the title usually faults soon after on the null it
 /// gets; otherwise as a warning.
 fn commit_refused(len: usize, what: &str, error: std::io::Error) {
+    victory_gpu::title_memory_refused(len, what);
     if error.raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32) {
         let mut info = PERFORMANCE_INFORMATION {
             cb: size_of::<PERFORMANCE_INFORMATION>() as u32,

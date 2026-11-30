@@ -19,6 +19,18 @@ fn memory_status() -> Option<MEMORYSTATUSEX> {
 static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
+/// Memory the title asked for that Windows would not commit or map: times, bytes.
+static TITLE_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Windows would not commit or map `len` bytes the title asked for (`what`):
+/// said at once, with the memory line, since the title usually faults soon after.
+pub fn title_memory_refused(len: usize, what: &str) {
+    let n = TITLE_REFUSED[0].fetch_add(1, Ordering::Relaxed) + 1;
+    TITLE_REFUSED[1].fetch_add(len as u64, Ordering::Relaxed);
+    tracing::error!(n, len, what, frame = crate::frame::current(), "the title's memory was refused");
+    log_memory("the title's memory was refused", 0);
+}
+
 static BRAKED: AtomicBool = AtomicBool::new(false);
 static BRAKES: AtomicU64 = AtomicU64::new(0);
 static BRAKED_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -116,6 +128,8 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         braking = BRAKED.load(Ordering::Relaxed),
         brakes = BRAKES.load(Ordering::Relaxed),
         braked_s = BRAKED_MS.load(Ordering::Relaxed) / 1000,
+        title_refused = TITLE_REFUSED[0].load(Ordering::Relaxed),
+        title_refused_mib = TITLE_REFUSED[1].load(Ordering::Relaxed) >> 20,
         host_lists = crate::host::ALIVE[0].load(Ordering::Relaxed),
         list_scratch_mib = crate::host::ALIVE[2].load(Ordering::Relaxed) >> 20,
         list_other_uploads_mib = crate::host::ALIVE[7].load(Ordering::Relaxed) >> 20,
@@ -334,10 +348,12 @@ pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
-    braking();
+    let braked = braking();
     let was = pressured();
-    if was || tight_host_ram() {
-        log_memory("every 5 s on a 16 GB PC or under pressure", 5000);
+    if braked || was {
+        log_memory("every second under pressure or braking", 1000);
+    } else if tight_host_ram() {
+        log_memory("every 5 s on a 16 GB PC", 5000);
     }
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {

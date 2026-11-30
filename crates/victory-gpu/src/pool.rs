@@ -278,6 +278,18 @@ struct Pool<B> {
     retry_growth_at: u64,
 }
 
+thread_local! {
+    static DECLINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a `make` of [`Pool::grow`] that chose not to make a block (no growth
+/// asked, or held back for memory): `None`, without the 500 ms wait after a
+/// block Windows would not give, so the next texture that may grow can.
+fn decline<B>() -> Option<B> {
+    DECLINED.set(true);
+    None
+}
+
 impl<B: Clone> Pool<B> {
     /// `block_size` 0: [`texture_block`].
     const fn new(most: usize, block_size: u64) -> Pool<B> {
@@ -373,8 +385,9 @@ impl<B: Clone> Pool<B> {
         if now < self.retry_growth_at {
             return None;
         }
+        DECLINED.set(false);
         let block = make();
-        if block.is_none() {
+        if block.is_none() && !DECLINED.replace(false) {
             self.retry_growth_at = now.saturating_add(500);
         }
         block
@@ -526,7 +539,7 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
         // immediately and would otherwise read uninitialized/reused VRAM.
         let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
         if speculative && !crate::residency::allow_staging_growth(false) {
-            return None;
+            return decline();
         }
         let (buffer, data) = host.upload_buffer(BLOCK)?;
         crate::host::name(&buffer, || "staging of textures (a block)".into());
@@ -912,10 +925,10 @@ unsafe fn texture_in_with(
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = lock(pool).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), ripe, || {
         if !grow {
-            return None;
+            return decline();
         }
         if pc && crate::residency::upload_refused() {
-            return None;
+            return decline();
         }
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: block_size,
