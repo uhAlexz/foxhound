@@ -88,6 +88,11 @@ pub(crate) fn read_again(heap: u64) -> Vec<u32> {
     read_of(&mut parked, heap, |slot| unread_samples(slot).is_none_or(|n| n < UNREAD))
 }
 
+/// The host heap `heap` is gone: its parked slots with it.
+pub(crate) fn heap_gone(heap: u64) {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(of, _)| of != heap);
+}
+
 /// Takes out of `parked` the slots of `heap` that `read` says were read.
 fn read_of(parked: &mut Vec<(u64, u32)>, heap: u64, read: impl Fn(u32) -> bool) -> Vec<u32> {
     let mut again = Vec::new();
