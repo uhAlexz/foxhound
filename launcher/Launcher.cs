@@ -646,6 +646,12 @@ namespace Foxhound
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
 
+        public static string SmallerScene(Store s)
+        {
+            string value = s.Get("smallscene", "off");
+            return value == "1" || value == "2" || value == "3" ? value : null;
+        }
+
         public static readonly string CaptureDir = Path.Combine(Store.Dir, "captures");
 
         public static bool DiagThere() { return File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "victory-diag.exe")); }
@@ -680,8 +686,8 @@ namespace Foxhound
             string res = s.Get("resolution", "1440");
             if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
             string dlss = s.Get("dlss", "quality");
-            string smallScene = s.Get("smallscene", "off");
-            if (smallScene == "1" || smallScene == "2" || smallScene == "3")
+            string smallScene = SmallerScene(s);
+            if (smallScene != null && SeriesS(s))
             {
                 env["VICTORY_FSR_PATH"] = "1";
                 env["VICTORY_DLSS_MODE"] = "performance";
@@ -2066,6 +2072,8 @@ namespace Foxhound
                 foreach (KeyValuePair<string, string> p in env) if (p.Key != "VICTORY_GAME_DIR") parts.Add(p.Key + "=" + p.Value);
                 parts.Sort(StringComparer.Ordinal);
                 log.WriteLine("# launcher " + Application.ProductVersion + "; card: " + card.Name + string.Format(" {0:0.#} GB", card.Gb) + "; console=" + console + "; display=" + store.Get("display", "fullscreen") + "; switches: " + string.Join(" ", parts.ToArray()));
+                if (console != "series-s" && Settings.SmallerScene(store) != null)
+                    log.WriteLine("# Smaller scene setting ignored: it requires the 1080p Series S profile.");
                 Process p2 = new Process();
                 p2.StartInfo = Info(Victory, "run \"" + exe + "\" --console " + console + " --execute", here, env);
                 StreamWriter w = log;

@@ -362,7 +362,7 @@ namespace Foxhound
             { "texturerecheck", "Keep checking visible textures the game may repaint. Shorter spacing costs more; the cost is unmeasured." },
             { "wcback", "Allow writes from large write-combined copies to go back to game memory." },
             { "poolcompact", "Free sparsely used texture blocks when the card is over budget." },
-            { "smallscene", "Render a 960x540 scene and upscale it on the 1080p Series S profile." },
+            { "smallscene", "Render a 960x540 scene and upscale it. Only applies with the 1080p Series S profile." },
             { "upscalejitter", "Try only for one-pixel tremble with Frosthound upscale. The shift direction is unverified." },
             { "texturemaxside", "Keep eligible compressed textures on the card from the mip level at or below the chosen side length, in texels." },
             { "ownupscale", "Use Frosthound's simple upscale pass at 1280x720 on the Series S profile. Edges may shimmer more." },
