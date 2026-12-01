@@ -525,6 +525,11 @@ fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
     }
 }
 
+/// Copies made for title buffers of up to 64 KiB, each rounded up to that:
+/// how many, and the bytes the title's buffers had (the memory line; run 2
+/// on the RTX 3050 had 700 MB alive of buffers of that size).
+pub(crate) static SMALL_MADE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// Bytes alive of windows' card sides ([`window_card_most`]).
 static WINDOW_CARD_BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -5939,6 +5944,10 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // Rounded up so that views ending in the buffer's last 256 bytes fit.
         // Shaders write some buffers (unordered access), so not upload memory.
         let size = len.next_multiple_of(1 << 16);
+        if size == 1 << 16 {
+            SMALL_MADE[0].fetch_add(1, Ordering::Relaxed);
+            SMALL_MADE[1].fetch_add(len, Ordering::Relaxed);
+        }
         // In place, if asked for and the memory can be opened
         // (`crate::inplace::place_for`): the buffer is the title's own
         // memory. Not the big ones `cards` puts in the card's memory: those

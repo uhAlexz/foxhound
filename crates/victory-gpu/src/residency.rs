@@ -251,6 +251,8 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         list_scratch_mib = crate::host::ALIVE[2].load(Ordering::Relaxed) >> 20,
         list_other_uploads_mib = crate::host::ALIVE[7].load(Ordering::Relaxed) >> 20,
         shared_copies_made_mib = crate::host::MADE[3].load(Ordering::Relaxed) >> 20,
+        small_copies_made = crate::shadow::SMALL_MADE[0].load(Ordering::Relaxed),
+        small_copies_asked_kib = crate::shadow::SMALL_MADE[1].load(Ordering::Relaxed) >> 10,
         shared_alive_title_copies_mib = crate::sharedlive::ALIVE[0][1].load(Ordering::Relaxed) >> 20,
         shared_alive_host_mib = crate::sharedlive::ALIVE[1][1].load(Ordering::Relaxed) >> 20,
         shared_alive_mirror_mib = crate::sharedlive::ALIVE[2][1].load(Ordering::Relaxed) >> 20,
