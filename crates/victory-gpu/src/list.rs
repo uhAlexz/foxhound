@@ -1004,6 +1004,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         let Some(list) = host_list(this) else {
             return;
         };
+        crate::resource::copied_by_level(&[dst, src]);
         if let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
             crate::resource::host_resource(src),
@@ -1102,6 +1103,7 @@ extern "system" fn copy_texture_region(
         else {
             return;
         };
+        crate::resource::copied_by_level(&[dst.resource, src.resource]);
         let Some(to) = crate::resource::host_resource(dst.resource) else {
             // Texture to buffer: a read back. The list copies the texels
             // into a host buffer of ours; once it has run they go to the
@@ -1372,6 +1374,8 @@ extern "system" fn resolve(
     src_sub: u32,
     format: u32,
 ) {
+    #[cfg(windows)]
+    crate::resource::copied_by_level(&[dst, src]);
     #[cfg(windows)]
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (

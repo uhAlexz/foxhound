@@ -1330,6 +1330,17 @@ struct Hosted {
     wanted: std::sync::atomic::AtomicU32,
     /// The next host copy takes the place of one with fewer levels.
     grown: std::sync::atomic::AtomicBool,
+    /// Every level the title's views show is kept, whatever [`max_side`]
+    /// says ([`want_whole`]).
+    whole: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(windows)]
+impl Hosted {
+    /// [`max_side`] for this texture: 0 for one kept whole.
+    fn side(&self) -> u64 {
+        if self.whole.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { max_side() }
+    }
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -1408,9 +1419,9 @@ fn smaller_first(first: u32, width: u64, height: u64, block: u64, side: u64) -> 
 /// host can have as a texture's level 0 ([`read_from`]; block-compressed
 /// formats in whole blocks).
 #[cfg(windows)]
-fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
+fn base_level(desc: &ResourceDesc, first: u32, side: u64) -> u32 {
     const TEXTURE_2D: u32 = 3;
-    if (first == 0 && max_side() == 0)
+    if (first == 0 && side == 0)
         || !fills(desc)
         || desc.dimension != TEXTURE_2D
         || desc.depth_or_array_size != 1
@@ -1427,7 +1438,7 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
         return 0;
     }
     let block = u64::from(layout.desc.block.max(1));
-    let first = smaller_first(first, desc.width, u64::from(desc.height), block, max_side());
+    let first = smaller_first(first, desc.width, u64::from(desc.height), block, side);
     let mut base = read_from(layout, first).min(u32::from(desc.mip_levels) - 1);
     let whole = |side: u64| side != 0 && side.is_multiple_of(block);
     while base > 0 && !(whole(desc.width >> base) && whole(u64::from(desc.height) >> base)) {
@@ -1493,7 +1504,7 @@ pub(crate) fn want_level(this: This, first: u32) {
         r.host.wanted.fetch_min(first, Relaxed);
         return;
     };
-    if host.base == 0 || host.base <= base_level(&r.desc, first) {
+    if host.base == 0 || host.base <= base_level(&r.desc, first, r.host.side()) {
         return;
     }
     r.host.wanted.store(first, Relaxed);
@@ -1503,6 +1514,33 @@ pub(crate) fn want_level(this: This, first: u32) {
     HELD[2].fetch_add(1, Relaxed);
     if let Some(old) = made.take() {
         REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+    }
+}
+
+/// As [`want_level`] of level 0, and the texture is not begun at a smaller
+/// level under [`max_side`] from here on: for one whose levels are copied
+/// to on the card, one by one.
+#[cfg(windows)]
+pub(crate) fn want_whole(this: This) {
+    if this.is_null() {
+        return;
+    }
+    resource(this).host.whole.store(true, std::sync::atomic::Ordering::Relaxed);
+    want_level(this, 0);
+}
+
+/// The title copies or resolves between `resources` on the card, naming
+/// levels: under [`max_side`] the textures among them are kept whole
+/// ([`want_whole`]). Nothing without the switch.
+#[cfg(windows)]
+pub(crate) fn copied_by_level(resources: &[This]) {
+    if max_side() == 0 {
+        return;
+    }
+    for &this in resources {
+        if is_resource(this) {
+            want_whole(this);
+        }
     }
 }
 
@@ -1826,8 +1864,9 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
-            if first != u32::MAX || max_side() != 0 {
-                base = base_level(&r.desc, if first == u32::MAX { 0 } else { first });
+            let side = r.host.side();
+            if first != u32::MAX || side != 0 {
+                base = base_level(&r.desc, if first == u32::MAX { 0 } else { first }, side);
             }
         }
         MADE_IN_PC.set(false);
@@ -3631,6 +3670,7 @@ fn hand_out_resource(
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
+            whole: std::sync::atomic::AtomicBool::new(false),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).
