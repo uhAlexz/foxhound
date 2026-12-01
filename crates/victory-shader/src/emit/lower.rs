@@ -365,6 +365,9 @@ struct Lower<'a> {
     /// A console wave64 program in host waves of 32: the LDS dword counting the console threads
     /// handed to host waves (`wave_base`), and the base made in the entry block.
     halves: Option<u32>,
+    /// `halves` is a dword of the title's own LDS: the group meets again once the waves
+    /// have taken their numbers, before any of the title's code.
+    base_in_title: bool,
     wave_base: Option<V>,
     /// The host waves of a console wave meet on their own ([`with_pair_meetings`]): the first
     /// of the LDS dwords that count each console wave's arrivals, and the dword of this
@@ -452,7 +455,7 @@ pub(super) const MASK_ELSEWHERE: Why = "a lane mask holding lanes elsewhere read
 /// Per IR block: every lane of the wave that started the program runs it – no per-lane branch
 /// separates it from the entry (it lies in no lane branch's region: the blocks reachable from
 /// the branch that do not post-dominate it). None with an indirect exit (not followed).
-fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
+pub(super) fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
     all_lane_blocks_of(st, false)
 }
 
@@ -789,6 +792,8 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
             Fields::Buffer { data, .. } if name.contains("_atomic_") || name.contains("_store_") => {
                 data.iter().copied().collect()
             }
+            // ([`phases_on`]: the counter may be the group's own, in LDS)
+            Fields::Ds { data, gds: false, .. } if name == "ds_add_rtn_u32" && phases_on() => data.clone(),
             _ => Vec::new(),
         };
         let kinds: Vec<Wave> = ops.iter().map(|o| of(kind, val(o))).collect();
@@ -890,6 +895,13 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
                     _ => "",
                 };
                 if name != want || !first_mask(firsts, inst.read(Reg::S(EXEC))) {
+                    return Err(TOTAL);
+                }
+                reserved = true;
+                Wave::Base
+            }
+            ("ds_add_rtn_u32", [Wave::Total(Op::AddU)]) => {
+                if !first_mask(firsts, inst.read(Reg::S(EXEC))) {
                     return Err(TOTAL);
                 }
                 reserved = true;
@@ -1179,11 +1191,12 @@ pub(super) fn lds_order(p: &crate::ir::Program, st: &Structured) -> LdsOrder {
 /// barrier as before. What that cannot order is a write and a read inside one region (blocks
 /// joined without an all-lane block between them): refused.
 /// shortcut: two writes in one region are taken not to hit the same dword from both halves.
-fn lds_meetings(
+pub(super) fn lds_meetings(
     p: &crate::ir::Program,
     st: &Structured,
     all: &[bool],
     unordered: &HashSet<(usize, usize)>,
+    one: &[bool],
 ) -> Option<Vec<(bool, bool)>> {
     let n = st.exits.len();
     let succ = |b: usize| -> Vec<usize> {
@@ -1210,9 +1223,10 @@ fn lds_meetings(
             }
         }
     }
-    // per region: LDS reads, LDS writes
+    // per region: LDS reads, LDS writes; those of the blocks more than one thread may run
     let mut reads = vec![false; n];
     let mut writes = vec![false; n];
+    let mut shared = vec![(false, false); n];
     for (b, block) in p.blocks.iter().enumerate().take(n) {
         if all[b] {
             continue;
@@ -1226,14 +1240,18 @@ fn lds_meetings(
             if unordered.contains(&(b, k)) {
                 continue; // (no meeting: [`LdsOrder`])
             }
+            let lone = one.get(b).copied().unwrap_or(false);
             if name.starts_with("ds_read") {
                 reads[r] = true;
+                shared[r].0 |= !lone;
             } else {
                 writes[r] = true;
+                shared[r].1 |= !lone;
             }
         }
     }
-    if (0..n).any(|r| reads[r] && writes[r]) {
+    // (one thread's own reads and writes are in its order; against the others' they are not)
+    if (0..n).any(|r| reads[r] && writes[r] && (shared[r].0 || shared[r].1)) {
         return None;
     }
     let mut meet = vec![(false, false); n];
@@ -1426,6 +1444,100 @@ fn linear_clamp_sampler(words: &[u32]) -> bool {
 fn loop_atomics_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_LOOP_ATOMICS").is_none_or(|v| v != "0"))
+}
+
+thread_local! {
+    /// See [`with_phases`].
+    static PHASES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `VICTORY_WAVE_PHASES=1`, off by default (untried on a card): a console wave64 compute
+/// program whose thread group shares LDS in phases the title itself separates with
+/// `s_barrier` runs in host waves of 32 without meetings of its own inside those phases.
+/// Three things, each only with the switch:
+/// the LDS accesses no plain write can race with ([`LdsOrder::unordered`]) need no meeting,
+/// as with [`with_pair_meetings`]; a lane-branch region only one thread of the group runs
+/// ([`one_thread_blocks`]) may read and write LDS; and a first lane's reservation may be an
+/// LDS atomic add ([`wave_local`]). Where the title's LDS is the host's whole 32 KiB the
+/// counter of [`Lower::wave_base`] lies in its last dword.
+pub fn phases_on() -> bool {
+    if PHASES.get() {
+        return true;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE_PHASES").is_some_and(|v| v == "1"))
+}
+
+/// Runs `f` as with `VICTORY_WAVE_PHASES=1` ([`phases_on`]).
+#[cfg(test)]
+pub(super) fn with_phases<R>(f: impl FnOnce() -> R) -> R {
+    let was = PHASES.replace(true);
+    let r = f();
+    PHASES.set(was);
+    r
+}
+
+/// Per IR block: only one thread of the group runs it. What holds in every lane that enters
+/// it ([`Structured::reach`]) includes the bit of a compare of the thread's index in the
+/// group (`v0` as the program starts, in a group of one row) for equality with a constant.
+// shortcut: the compare's own EXEC is not looked at (a lane outside it has no bit either).
+pub(super) fn one_thread_blocks(p: &Program, st: &Structured, threads: [u32; 3]) -> Vec<bool> {
+    let n = st.exits.len();
+    let mut one = vec![false; n];
+    if threads[1] != 1 || threads[2] != 1 {
+        return one;
+    }
+    let Some(&(_, id)) = p.inputs.iter().find(|i| i.0 == Reg::V(0)) else {
+        return one;
+    };
+    let mut singles: HashSet<Value> = HashSet::new();
+    for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+        if !matches!(inst.name(), "v_cmp_eq_u32" | "v_cmp_eq_i32") {
+            continue;
+        }
+        let Fields::Valu(v) = &inst.fields else { continue };
+        let [a, b] = &v.src[..] else { continue };
+        let thread = |o: &Operand| matches!(*o, Operand::Vector { reg, .. } if inst.read(Reg::V(reg)) == Some(id));
+        let constant = |o: &Operand| matches!(o, Operand::Const(_) | Operand::Literal(_));
+        if !(thread(a) && constant(b) || constant(a) && thread(b)) {
+            continue;
+        }
+        if let Some(Operand::Scalar { code, .. }) = v.dst
+            && let Some(mask) = inst.write(Reg::S(code))
+        {
+            singles.insert(mask);
+        }
+    }
+    if singles.is_empty() {
+        return one;
+    }
+    // every way to make `b` true has the atom true
+    fn forced(st: &Structured, b: Bool, singles: &HashSet<Value>, memo: &mut HashMap<Bool, bool>) -> bool {
+        if b == Bool::FALSE {
+            return true;
+        }
+        if b == Bool::TRUE {
+            return false;
+        }
+        if let Some(&r) = memo.get(&b) {
+            return r;
+        }
+        let r = match st.bools.node(b) {
+            None => false,
+            // (with the bit set it is that thread; without, another such bit must be)
+            Some((Atom::Lane(v), lo, _)) if singles.contains(&v) => forced(st, lo, singles, memo),
+            Some((_, lo, hi)) => forced(st, lo, singles, memo) && forced(st, hi, singles, memo),
+        };
+        memo.insert(b, r);
+        r
+    }
+    let mut memo = HashMap::new();
+    for (b, o) in one.iter_mut().enumerate() {
+        if let Some(&r) = st.reach.get(b) {
+            *o = r != Bool::FALSE && forced(st, r, &singles, &mut memo);
+        }
+    }
+    one
 }
 
 /// `VICTORY_WAVE_OWN_BITS=0`: a wave OR where not every lane runs is refused as before
@@ -1744,14 +1856,16 @@ impl<'a> Lower<'a> {
         let mut exchange: Option<(u32, bool, Vec<bool>)> = None;
         // a console wave64 program in host waves of 32: the LDS dword of `wave_base`'s counter
         let mut halves: Option<u32> = None;
+        // that counter in the title's last LDS dword ([`phases_on`])
+        let mut base_in_title = false;
         // its host waves meet per console wave (`with_pair_meetings`): the first counter's dword
         let mut pairs: Option<u32> = None;
         let mut pair_waves = 0;
         // (and only around the LDS accesses whose order counts)
         let lds_order = {
-            let all = if PAIR_MEETINGS.get() || loop_atomics_on() { lds_order(p, x.st) } else { LdsOrder::default() };
+            let all = if PAIR_MEETINGS.get() || loop_atomics_on() || phases_on() { lds_order(p, x.st) } else { LdsOrder::default() };
             let looped = if loop_atomics_on() { all.looped } else { HashSet::new() };
-            if PAIR_MEETINGS.get() {
+            if PAIR_MEETINGS.get() || phases_on() {
                 LdsOrder { looped, unordered: all.unordered, unstable: all.unstable }
             } else {
                 LdsOrder { looped, ..LdsOrder::default() }
@@ -1778,6 +1892,7 @@ impl<'a> Lower<'a> {
                 || !x.st.wide.is_empty();
             let mut wave = if x.native.wave64 { 64 } else { 32 };
             let group = cs.threads.iter().product::<u32>();
+            let one_thread = if phases_on() { one_thread_blocks(p, x.st, cs.threads) } else { Vec::new() };
             let one_wave = group <= wave;
             // A host whose waves are at most 32 lanes (NVIDIA) refuses `WaveSize(64)`. A console
             // wave64 program whose cross-lane code stays inside 32-lane halves – DPP rows,
@@ -1820,7 +1935,7 @@ impl<'a> Lower<'a> {
                             })
                         });
                         let mut lds_ok = !(s.lds_dwords > 0 && group > 32) || ok;
-                        if !lds_ok && let Some(meet) = lds_meetings(p, x.st, &all, &lds_order.unordered) {
+                        if !lds_ok && let Some(meet) = lds_meetings(p, x.st, &all, &lds_order.unordered, &one_thread) {
                             lds_meet = Some((all.clone(), meet));
                             lds_ok = true;
                         }
@@ -1876,8 +1991,19 @@ impl<'a> Lower<'a> {
                         why.push("LDS in a group over 32");
                         match all_lane_blocks(x.st) {
                             None => why.push("an indirect exit"),
-                            Some(all) if lds_meetings(p, x.st, &all, &lds_order.unordered).is_none() => {
-                                why.push("an LDS read and write in one lane-branch region")
+                            Some(all) if lds_meetings(p, x.st, &all, &lds_order.unordered, &one_thread).is_none() => {
+                                why.push("an LDS read and write in one lane-branch region");
+                                // (which: the accesses whose order counts that not every lane runs)
+                                for (b, blk) in p.blocks.iter().enumerate() {
+                                    for (k, inst) in blk.insts.iter().enumerate() {
+                                        if matches!(inst.fields, Fields::Ds { .. })
+                                            && !lds_order.unordered.contains(&(b, k))
+                                            && !all.get(b).copied().unwrap_or(false)
+                                        {
+                                            eprintln!("WAVE64-WHY   {:#x}: {}", inst.machine.offset, inst.name());
+                                        }
+                                    }
+                                }
                             }
                             Some(_) => {}
                         }
@@ -1888,8 +2014,24 @@ impl<'a> Lower<'a> {
             }
             if wave == 32 && x.native.wave64 {
                 // console threads go to host waves in the order the waves take them (`wave_base`)
-                halves = Some(s.lds_dwords);
-                s.lds_dwords += 1;
+                if phases_on() && LOCAL_WAVES.get() && s.lds_dwords + 1 > HOST_LDS_DWORDS && s.title_lds_dwords > 0 {
+                    // No room past the title's LDS in the host's 32 KiB: the counter lies in
+                    // the title's last dword, and is done with before the title's code starts
+                    // (`wave_base` meets once more). Host waves on their own exchange nothing,
+                    // so the exchange's dwords are not made.
+                    // shortcut: the title is taken to write its LDS before it reads it (the
+                    // console gives a group's LDS no contents), so what the counter leaves
+                    // there is never read.
+                    s.lds_dwords = s.title_lds_dwords;
+                    halves = Some(s.lds_dwords - 1);
+                    base_in_title = true;
+                    if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                        eprintln!("WAVE-PHASES the waves' counter in LDS dword {} of {}", s.lds_dwords - 1, s.lds_dwords);
+                    }
+                } else {
+                    halves = Some(s.lds_dwords);
+                    s.lds_dwords += 1;
+                }
                 if PAIR_MEETINGS.get() && group > 64 && group % 64 == 0 && (split_lds || exchange.is_some()) {
                     // a counter per console wave, then two exchange buffers of four dwords each
                     pairs = Some(s.lds_dwords);
@@ -2070,6 +2212,7 @@ impl<'a> Lower<'a> {
             clane: None,
             pair: None,
             halves,
+            base_in_title,
             wave_base: None,
             pairs,
             meeting: None,
@@ -2701,6 +2844,10 @@ impl<'a> Lower<'a> {
         // exchanges' dwords past it must fit (`CS_CollectTriangles_Meshlets` uses all 32 KiB).
         if self.pairs.is_some() && self.s.lds_dwords > HOST_LDS_DWORDS {
             return Err(unsupported(0, "LDS for the console waves' meetings past the host's 32 KiB"));
+        }
+        if self.base_in_title {
+            // (before any of the title's code: the counter's dword is the title's after it)
+            self.wave_base();
         }
         if counted {
             // Before anything else, so that wave counts, reads of the first
@@ -4497,6 +4644,9 @@ impl<'a> Lower<'a> {
         let ptr = self.s.m.element(e, lds, k);
         let old = self.s.m.atomic(e, Rmw::Add, ptr, add);
         let base = self.s.op(e, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[old]);
+        if self.base_in_title {
+            self.group_sync(e);
+        }
         self.s.flags |= flags::WAVE_OPS;
         self.wave_base = Some(base);
         Some(base)

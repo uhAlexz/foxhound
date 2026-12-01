@@ -107,7 +107,14 @@ fn build() -> [u8; 32] {
         // (`VICTORY_READ_TRACKING=1`), only while on, as above: the runs of
         // 1 Dec on the RTX 3050 with it on took all 3,806 shaders from the
         // cache made without it, and no slot was ever noted.
-        if victory_shader::emit::read_tracking() {
+        if victory_shader::emit::phases_on() {
+        tracing::info!(
+            "VICTORY_WAVE_PHASES=1: 64-lane compute programs that share group memory in phases are translated for 32-lane waves (a cache of their own; the first run translates the shaders again)"
+        );
+        bytes.extend_from_slice(b"VICTORY_WAVE_PHASES=1");
+        bytes.push(0);
+    }
+    if victory_shader::emit::read_tracking() {
             tracing::info!(
                 "VICTORY_READ_TRACKING=1: shaders are translated to note the heap slots they read (a cache of their own; the first run translates them again)"
             );
