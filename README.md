@@ -515,6 +515,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_REFRESH_FILTER` | off | `1`: check large refresh batches for known-clean copies on the submitting thread before dispatching the remaining work; useful to test when most copies are unchanged |
 | `VICTORY_VIEW_SHARDS` | off | `1`: spread resource views across separately locked tables so lookup and creation for unrelated resources can proceed in parallel |
 | `VICTORY_INPLACE`, `VICTORY_INPLACE_PROBE` | off | RAM/VRAM ownership (launcher): `VICTORY_INPLACE_PROBE=1` logs whether the driver can open title memory as a GPU heap and a census of what qualifies (log only); `VICTORY_INPLACE=1` also reads address windows over private title memory in place instead of copying them. `VICTORY_INPLACE=2` is not offered: it is unsafe with the relay's late wait, which is on by default |
+| `VICTORY_THIN_TIMES` | off | `1`: with `VICTORY_THIN=1`, the listing workers time every call and the log names the kinds that cost the most per frame; for a run that asks where their time goes (two clock readings a call) |
 | `VICTORY_INDIRECT_PIPELINE_REUSE` | off | `1`: when translating lists with `VICTORY_THIN=1`, reuse the pipeline resolved earlier in the same indirect draw |
 | `VICTORY_PRELUDE_UPLOADS`, `VICTORY_SHOW_NEW_LATER`, `VICTORY_TABLED_REREAD` | on | texture upload order and slot changes (flicker, device losses) |
 | `VICTORY_SYNC_IN_PLACE`, `VICTORY_SPANS_QUICK`, `VICTORY_HEAP_SYNC_AT_SUBMIT` | on | cheaper descriptor-heap bookkeeping |

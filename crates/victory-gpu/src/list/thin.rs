@@ -517,6 +517,14 @@ pub(crate) fn line(frames: f64) {
         s[5] / 1000.0,
         in_order()
     );
+    if times_on() {
+        let taken: Vec<(usize, u64, u64)> =
+            KIND_TIMES.iter().enumerate().map(|(op, k)| (op, k[0].swap(0, Relaxed), k[1].swap(0, Relaxed))).collect();
+        tracing::info!(
+            "list calls translated, by kind, the costliest first (VICTORY_THIN_TIMES=1): per frame, name, calls, ms on all threads: {}",
+            kinds_line(&taken, frames, 16)
+        );
+    }
 }
 
 #[inline]
@@ -561,6 +569,8 @@ macro_rules! plain {
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
             front(this).put(Plain::$op as u64, &[$(Word::word($a)),*]);
         })*
+        /// The names of them, by number.
+        const PLAIN_NAMES: &[&str] = &[$(stringify!($name)),*];
         /// Whether `op` was one of them; done on `list`.
         #[inline]
         fn run_plain(op: u64, list: This, w: &[u64]) -> bool {
@@ -607,6 +617,40 @@ plain! {
     WAIT_VALUE wait_value = super::wait_value, (address: u64, comparison: u32, reference: u64);
     WAIT_VALUE64 wait_value64 = super::wait_value64, (address: u64, comparison: u32, reference: u64);
     SYNC sync = super::sync, (flags: u32, control: u32, address: u64, size: u64);
+}
+
+/// The calls after the plain ones, by `after`'s number.
+const AFTER_NAMES: [&str; 18] = [
+    "reset", "close", "upload", "barrier", "barrier_groups", "viewports", "scissors", "blend_factor", "heaps",
+    "compute_constants", "graphics_constants", "index_buffer", "vertex_buffers", "targets", "clear_rtv",
+    "clear_dsv", "copy_texture", "external",
+];
+
+/// `VICTORY_THIN_TIMES=1` (off by default): the translating threads time
+/// every call, and the log's line names the kinds that took the most. Two
+/// clock readings a call: for a run that asks where the threads' time goes.
+fn times_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN_TIMES").is_some_and(|v| v == "1"))
+}
+
+/// Per kind of call, since the last line: how many, and their nanoseconds.
+static KIND_TIMES: [[AtomicU64; 2]; 128] = [const { [const { AtomicU64::new(0) }; 2] }; 128];
+
+fn kind_name(op: usize) -> &'static str {
+    PLAIN_NAMES.get(op).or_else(|| AFTER_NAMES.get(op.wrapping_sub(Plain::END as usize))).copied().unwrap_or("?")
+}
+
+/// [`KIND_TIMES`] as words, the costliest kinds first: `name count ms`, per frame.
+fn kinds_line(taken: &[(usize, u64, u64)], frames: f64, most: usize) -> String {
+    let mut taken: Vec<_> = taken.iter().filter(|t| t.1 > 0).collect();
+    taken.sort_unstable_by_key(|t| std::cmp::Reverse(t.2));
+    let words: Vec<String> = taken
+        .iter()
+        .take(most)
+        .map(|&&(op, n, ns)| format!("{} {:.0} {:.2}", kind_name(op), n as f64 / frames, ns as f64 / 1e6 / frames))
+        .collect();
+    words.join(", ")
 }
 
 const fn after(n: u64) -> u64 {
@@ -863,6 +907,18 @@ extern "system" fn copy_texture_region_x(
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
 #[cfg_attr(test, allow(dead_code))] // (the tests translate with `tests::translate`)
+/// One call being timed ([`times_on`]).
+struct Timed(usize, std::time::Instant);
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        if let Some(kind) = KIND_TIMES.get(self.0) {
+            kind[0].fetch_add(1, Relaxed);
+            kind[1].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+}
+
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
@@ -874,6 +930,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
         if calls % 64 == 0 {
             skip = left();
         }
+        let _timed = times_on().then(|| Timed(op as usize, std::time::Instant::now()));
         if op == UPLOAD {
             // SAFETY: made by `allocate_upload`, named once.
             let block = *unsafe { Box::from_raw(w[0] as *mut Upload) };
@@ -1050,6 +1107,19 @@ const MINE: [(usize, *const ()); 50] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kinds_line_names_the_costliest_calls_first() {
+        let (reset, close) = (RESET as usize, CLOSE as usize);
+        // Two frames: 4 resets in 6 ms, 2 closes in 20 ms, a kind with no call.
+        let line = kinds_line(&[(reset, 4, 6_000_000), (0, 0, 0), (close, 2, 20_000_000)], 2.0, 16);
+        assert_eq!(line, "close 1 10.00, reset 2 3.00");
+        assert_eq!(kinds_line(&[(reset, 4, 6_000_000), (close, 2, 20_000_000)], 2.0, 1), "close 1 10.00");
+        assert_eq!(kind_name(0), "topology");
+        assert_eq!(kind_name(EXTERNAL as usize), "external");
+        assert_eq!(kind_name(127), "?");
+        assert!((EXTERNAL as usize) < KIND_TIMES.len());
+    }
     use std::cell::Cell;
 
     /// The pipeline the tests take for one of the bake's.
