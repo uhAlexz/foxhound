@@ -6090,6 +6090,14 @@ pub(crate) fn per_page() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_PER_PAGE").is_some_and(|v| v == "1"))
 }
 
+/// [`per_page`]'s budget rules (an eighth of the shared budget kept free,
+/// a refused window buffer asked for again, the texture line of a small
+/// card), unless `VICTORY_PER_PAGE_BUDGET=0`: the rest of per page stays.
+pub(crate) fn per_page_budget() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| per_page() && std::env::var_os("VICTORY_PER_PAGE_BUDGET").is_none_or(|v| v != "0"))
+}
+
 /// Where the committed memory from `page` on ends, below `cell_end`: asked
 /// of Windows once a frame for each page (a root view is asked for by
 /// every draw that binds it).
@@ -6384,7 +6392,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     }
     let (buffer, data) = match host()?.shared_buffer(len) {
         Some(made) => made,
-        None if per_page() => {
+        None if per_page_budget() => {
             let_go_for_room(&mut map);
             let made = host()?.shared_buffer(len)?;
             SHORT[4].fetch_add(1, Ordering::Relaxed);

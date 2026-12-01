@@ -257,7 +257,7 @@ fn short_for(budget: u64, used: u64) -> u8 {
 /// of 7,475 MB and Windows refused the uploads. `crate::shadow::let_go_idle`
 /// lets idle windows go the sooner the shorter it is.
 pub(crate) fn shared_short() -> u8 {
-    if !crate::shadow::per_page() {
+    if !crate::shadow::per_page_budget() {
         return 0;
     }
     sample_shared(crate::host::coarse_ms()).map_or(0, |(budget, used)| short_for(budget, used))

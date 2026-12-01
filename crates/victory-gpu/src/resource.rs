@@ -2118,7 +2118,7 @@ pub(crate) fn room_line(budget: u64) -> u64 {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *SET.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ROOM_PERCENT").is_some()) {
         budget / 100 * room_percent()
-    } else if crate::shadow::per_page() {
+    } else if crate::shadow::per_page_budget() {
         small_card_line(budget)
     } else {
         line_for(budget)
