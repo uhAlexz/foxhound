@@ -227,7 +227,7 @@ fn small_scene() -> u8 {
 fn own_upscale() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        matches!(std::env::var("VICTORY_OWN_UPSCALE").as_deref(), Ok("1" | "2")) || std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() == Ok("3")
+        matches!(std::env::var("VICTORY_OWN_UPSCALE").as_deref(), Ok("1" | "2" | "3")) || std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() == Ok("3")
     })
 }
 
