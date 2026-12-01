@@ -1381,7 +1381,7 @@ impl TextureQueue {
                     } else {
                         NO_CHECKED
                     };
-                    if again && new_first() {
+                    if uploaded_whole(e.flags) && new_first() {
                         due.whole.push((e.index, e.write, checked_pos));
                     } else {
                         due.again.push((e.index, e.write, checked_pos));
@@ -1477,6 +1477,14 @@ struct Due {
 /// at its time, and the 3,603 textures served for the first time were 80
 /// frames late. What changes for the picture: a texture the title writes
 /// again in such a stretch shows its older content longer.
+/// Whether a slot with `flags` was uploaded whole and only waits for
+/// another look ([`Due::whole`]). One uploaded in part since keeps the
+/// note of its earlier look ([`TextureQueue::partly`]) and is not such a
+/// slot: more of its memory may have arrived.
+fn uploaded_whole(flags: u8) -> bool {
+    flags & (FLAG_CHECKED | FLAG_MAPPED) == FLAG_CHECKED
+}
+
 fn new_first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NEW_FIRST").is_some_and(|v| v == "1"))
@@ -7627,6 +7635,8 @@ mod tests {
             checked: Vec::new(),
             whole: vec![(2, 7, NO_CHECKED), (3, 9, NO_CHECKED)],
         };
+        assert!(uploaded_whole(FLAG_CHECKED));
+        assert!(!uploaded_whole(FLAG_CHECKED | FLAG_MAPPED) && !uploaded_whole(FLAG_MAPPED) && !uploaded_whole(0));
         // No backlog: with the others looked at before, the newest write first.
         let (order, known) = due(2).ordered(16);
         assert_eq!(order, [(3, 9), (2, 7), (1, 5), (101, 11), (100, 10)]);
