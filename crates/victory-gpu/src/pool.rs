@@ -45,7 +45,7 @@ fn texture_block() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|mb| mb.is_power_of_two() && (8..=256).contains(mb))
-            .map_or(BLOCK, |mb| mb << 20)
+            .map_or(if crate::shadow::per_page_budget() { 16 << 20 } else { BLOCK }, |mb| mb << 20)
     })
 }
 
@@ -54,7 +54,11 @@ fn texture_block() -> u64 {
 /// left to drain, so that they go back whole ([`texture_block`]'s reason).
 fn pack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_PACK").is_some_and(|v| v == "1"))
+    // (Per page's budget rules, `crate::shadow::per_page_budget`: on, with
+    // blocks of 16 MiB, unless set. Run G, 16 GB, RTX 3050: 1,400 to 1,800
+    // MB lay free inside texture blocks with the card at 7,069 MB of a
+    // budget of 5,234 and 100 ms and more of a frame on the card.)
+    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_PACK").map_or(crate::shadow::per_page_budget(), |v| v == "1"))
 }
 /// Bytes of a PC-memory texture block; smaller so commit pressure does not
 /// block pooling or force individual committed allocations.
