@@ -104,14 +104,16 @@ fn pass() -> Option<&'static Pass> {
     .as_ref()
 }
 
-fn make() -> windows::core::Result<Pass> {
+/// [`SHADER`] compiled, the root signature inside; else the compiler's
+/// messages.
+fn compile() -> Result<windows::Win32::Graphics::Direct3D::ID3DBlob, String> {
     use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
     use windows::Win32::Graphics::Direct3D::ID3DBlob;
-    let host = crate::host::host().ok_or_else(windows::core::Error::empty)?;
     let mut code: Option<ID3DBlob> = None;
-    // SAFETY: the source and names live through the call; the out pointer
-    // is ours.
-    unsafe {
+    let mut said: Option<ID3DBlob> = None;
+    // SAFETY: the source and names live through the call; the out pointers
+    // are ours.
+    let done = unsafe {
         D3DCompile(
             SHADER.as_ptr().cast(),
             SHADER.len(),
@@ -123,10 +125,27 @@ fn make() -> windows::core::Result<Pass> {
             0,
             0,
             &mut code,
-            None,
-        )?;
+            Some(&mut said),
+        )
+    };
+    match (done, code) {
+        (Ok(()), Some(code)) => Ok(code),
+        (done, _) => {
+            // SAFETY: the blob's own bytes.
+            let text = said.map_or_else(String::new, |b| unsafe {
+                String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())).into_owned()
+            });
+            Err(format!("{:?}: {}", done.err(), text.trim_end_matches('\0').trim()))
+        }
     }
-    let code = code.ok_or_else(windows::core::Error::empty)?;
+}
+
+fn make() -> windows::core::Result<Pass> {
+    let host = crate::host::host().ok_or_else(windows::core::Error::empty)?;
+    let code = compile().map_err(|said| {
+        tracing::warn!(said, "our own upscaling: its shader does not compile");
+        windows::core::Error::empty()
+    })?;
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // SAFETY: the blob's own bytes (the root signature is inside the
     // shader); plain creations and queries.
@@ -332,6 +351,14 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No device: the compiler alone.
+    #[test]
+    fn the_shader_compiles() {
+        let code = compile().unwrap_or_else(|said| panic!("{said}"));
+        // SAFETY: a plain query.
+        assert!(unsafe { code.GetBufferSize() } > 0);
+    }
 
     #[test]
     fn the_constants_put_output_pixels_on_the_scene() {
