@@ -1381,7 +1381,11 @@ impl TextureQueue {
                     } else {
                         NO_CHECKED
                     };
-                    due.again.push((e.index, e.write, checked_pos));
+                    if again && new_first() {
+                        due.whole.push((e.index, e.write, checked_pos));
+                    } else {
+                        due.again.push((e.index, e.write, checked_pos));
+                    }
                 } else {
                     due.fresh.push((e.index, e.write));
                 }
@@ -1459,6 +1463,23 @@ struct Due {
     again: Vec<(u32, u64, u32)>,
     fresh: Vec<(u32, u64)>,
     checked: Vec<Checked>,
+    /// With [`new_first`], those of `again` that were uploaded whole and
+    /// only wait for another look: served after `fresh` while that is a
+    /// backlog ([`Due::BACKLOG`]), with `again` otherwise.
+    whole: Vec<(u32, u64, u32)>,
+}
+
+/// `VICTORY_TEXTURE_NEW_FIRST=1`: while 1,024 slots or more wait for their
+/// first upload, the pass serves them before it looks again at slots that
+/// were uploaded whole. In a place loading on a 6 GB card (run03,
+/// 2026-12-01) a fifth of the pass's time (252 of 1,202 ms in 5 seconds)
+/// went to 16,582 such looks that found nothing changed, every pass stopped
+/// at its time, and the 3,603 textures served for the first time were 80
+/// frames late. What changes for the picture: a texture the title writes
+/// again in such a stretch shows its older content longer.
+fn new_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_NEW_FIRST").is_some_and(|v| v == "1"))
 }
 
 const _: () = assert!(std::mem::size_of::<(u32, u64, u32)>() == 16);
@@ -1470,8 +1491,13 @@ impl Due {
             again: Vec::with_capacity(again),
             fresh: Vec::with_capacity(fresh),
             checked: Vec::with_capacity(checked),
+            whole: Vec::new(),
         }
     }
+
+    /// The slots waiting for their first upload from which the looks at
+    /// slots uploaded whole come after them.
+    const BACKLOG: usize = 1024;
 
     /// Up to `max` of them, in the order [`TextureQueue::due`] serves them.
     #[cfg(test)]
@@ -1485,7 +1511,10 @@ impl Due {
         if max == 0 {
             return (Vec::new(), Vec::new());
         }
-        let Due { mut again, mut fresh, checked } = self;
+        let Due { mut again, mut fresh, checked, mut whole } = self;
+        if fresh.len() < Self::BACKLOG {
+            again.append(&mut whole);
+        }
         // By the number of the write, counted over the run.
         if again.len() > max {
             again.select_nth_unstable_by_key(max, |e| std::cmp::Reverse(e.1));
@@ -1535,6 +1564,13 @@ impl Due {
             }
         }
         known.resize(order.len(), None);
+        if order.len() < max && !whole.is_empty() {
+            whole.sort_unstable_by_key(|e| std::cmp::Reverse(e.1));
+            for &(index, write, checked_pos) in whole.iter().take(max - order.len()) {
+                order.push((index, write));
+                known.push((checked_pos != NO_CHECKED).then(|| checked[checked_pos as usize]));
+            }
+        }
         (order, known)
     }
 }
@@ -7579,6 +7615,31 @@ mod tests {
         assert!(!q.take_out(20));
         assert!(q.entries.is_empty());
         check_invariants(&q);
+    }
+
+    /// With `VICTORY_TEXTURE_NEW_FIRST`, the looks at slots uploaded whole
+    /// come after a backlog of first uploads, and where they did without one.
+    #[test]
+    fn slots_uploaded_whole_wait_behind_a_backlog_of_new_ones() {
+        let due = |fresh: u32| Due {
+            again: vec![(1, 5, NO_CHECKED)],
+            fresh: (0..fresh).map(|i| (100 + i, 10 + u64::from(i))).collect(),
+            checked: Vec::new(),
+            whole: vec![(2, 7, NO_CHECKED), (3, 9, NO_CHECKED)],
+        };
+        // No backlog: with the others looked at before, the newest write first.
+        let (order, known) = due(2).ordered(16);
+        assert_eq!(order, [(3, 9), (2, 7), (1, 5), (101, 11), (100, 10)]);
+        assert_eq!(known.len(), order.len());
+        // A backlog: after it, and not at all when it fills the pass.
+        let backlog = Due::BACKLOG as u32;
+        let (order, known) = due(backlog).ordered(Due::BACKLOG + 8);
+        assert_eq!(order[0], (1, 5));
+        assert_eq!(order[Due::BACKLOG + 1..], [(3, 9), (2, 7)]);
+        assert_eq!(known.len(), order.len());
+        let (order, _) = due(backlog).ordered(64);
+        assert_eq!(order.len(), 64);
+        assert!(!order.contains(&(3, 9)) && !order.contains(&(2, 7)));
     }
 
     /// `Due::ordered` truncation matches a naive full-sort reference across
