@@ -454,8 +454,8 @@ namespace Foxhound
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "4K: Series X profile" },
                     "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
                 new Opt("dlss", "DLSS", false, "quality",
-                    new string[] { "off", "dlaa", "quality", "balanced", "performance" },
-                    new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
+                    new string[] { "off", "dlaa", "quality", "balanced", "performance", "ultraperformance" },
+                    new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)", "Ultra Performance (scene at 33%)" },
                     "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
                 new Opt("framegen", "Frame Generation", false, "0",
                     card.Rtx50 ? new string[] { "0", "1", "3", "4", "fsr", "lossless" } : new string[] { "0", "1", "fsr", "lossless" },
@@ -898,7 +898,7 @@ namespace Foxhound
             if (usable)
             {
                 picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" || small ? "performance" : "quality"));
-                if (small) notes.Add("Under 8 GB of card memory: DLSS Performance (scene at 50%), the least work for the card. Not measured on such a card.");
+                if (small) notes.Add("Under 8 GB of card memory: DLSS Performance (scene at 50%) to reduce work for the card. Not measured on such a card.");
                 // Frame Generation: left off. On the tested PC (2026-11-29) it held the title at 14 fps (the present
                 // call blocked about 67 ms a frame), cost 1.4 GB of card memory and smeared the interface when
                 // the picture without it was missing.

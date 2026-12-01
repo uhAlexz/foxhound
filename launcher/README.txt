@@ -119,6 +119,13 @@ Run I: Only if FPS or the picture is worse in Run H, repeat it with Game
 memory layout set to "Per page, no budget rules (experimental)". Keep the
 other settings, save, and route the same. Report FPS and send the log.
 
+DLSS run: Download streamline-sdk-v2.14.16.zip from
+https://github.com/NVIDIA-RTX/Streamline/releases and unpack it. On Home,
+pick the unpacked folder in the Streamline folder row. On Graphics, set DLSS
+to "Performance (scene at 50%)". Use the same route and other settings as
+Run H. DLSS on the Series S profile is untested. DLSS Frame Generation is not
+available on an RTX 3050.
+
 Where things are
 ----------------
 Settings   %LOCALAPPDATA%\foxhound\launcher.ini
