@@ -174,7 +174,13 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
     }
 }
 
-/// With [`crate::shadow::per_page`] (unless `VICTORY_PER_PAGE_IN_PLACE=0`):
+/// With [`crate::shadow::per_page`] and `VICTORY_PER_PAGE_IN_PLACE=1` (off
+/// without it since the run of 1 Dec, 16 GB, RTX 3050: a heap opened on a
+/// piece counts the whole piece, 256 MiB, against the PC's memory shared
+/// with the card and brings all of it into RAM, however little of it a
+/// window shows; in the first frame of the world the shared memory went
+/// from 4,082 to 7,131 MB with 829 windows of 101 MB, RAM to 70 MB free,
+/// and the run ended):
 /// a window outside buffers whose memory is one run of a section of the
 /// page pool that was made committed is not copied: the section is opened
 /// as a heap, once, and the window is a buffer placed in it at the run's
@@ -186,7 +192,7 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
 /// maps something else there the window is let go ([`remapped`]).
 fn runs_in_place() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::shadow::per_page() && std::env::var_os("VICTORY_PER_PAGE_IN_PLACE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::shadow::per_page() && std::env::var_os("VICTORY_PER_PAGE_IN_PLACE").is_some_and(|v| v == "1"))
 }
 
 /// Windows placed on a section: made, refused by the host, let go because
@@ -206,6 +212,15 @@ static REMAPPED_SOME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 fn run_pages(offset: u64, within: u64, len: u64) -> Option<(u64, u64)> {
     let from = offset.checked_sub(within)?;
     (from.is_multiple_of(K64 as u64)).then(|| (from, (within + len.max(1)).next_multiple_of(K64 as u64)))
+}
+
+/// For the memory line: windows placed on the page pool's pieces since
+/// the start, the pieces opened as heaps now and their bytes.
+pub(crate) fn runs() -> [u64; 3] {
+    let heaps = SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    let v = views();
+    let bytes = heaps.iter().filter_map(|h| v.sections.iter().find(|s| s.0 == h.0)).map(|s| s.1).sum();
+    [RUNS[0].load(Ordering::Relaxed), heaps.len() as u64, bytes]
 }
 
 fn place_run(start: u64, len: u64) -> Option<Placed> {
