@@ -92,8 +92,55 @@ fn many_at_normal() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_LIST_NORMAL"))
 }
 
+/// Our own threads by what they do, each with a handle of its own, for
+/// [`busy_by_kind`].
+static THREADS: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes the calling thread under `what` (once, as it begins).
+pub(crate) fn note(what: &str) {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: the pseudo handles of this process and thread; `own` is a valid out pointer.
+    let ok = unsafe {
+        let process = GetCurrentProcess();
+        DuplicateHandle(process, GetCurrentThread(), process, &mut own, 0, 0, DUPLICATE_SAME_ACCESS)
+    };
+    if ok != 0 {
+        THREADS.lock().unwrap_or_else(|e| e.into_inner()).push((what.to_owned(), own as usize));
+    }
+}
+
+/// The processor time our own threads have used since they began, in 100 ns,
+/// summed by what they do (`victory-list` and so on, without the prefix),
+/// in the order they were first noted. The title's threads are not among
+/// them.
+pub(crate) fn busy_by_kind() -> Vec<(String, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetThreadTimes;
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut out: Vec<(String, u64)> = Vec::new();
+    for (what, handle) in THREADS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a handle of ours to a thread of this process, kept open; valid out pointers.
+        let ok = unsafe { GetThreadTimes(*handle as _, &mut created, &mut exited, &mut kernel, &mut user) };
+        if ok == 0 {
+            continue;
+        }
+        let name = what.strip_prefix("victory-").unwrap_or(what);
+        let used = ticks(kernel) + ticks(user);
+        match out.iter_mut().find(|(n, _)| n == name) {
+            Some((_, sum)) => *sum += used,
+            None => out.push((name.to_owned(), used)),
+        }
+    }
+    out
+}
+
 fn ask(what: &str, from: u32) {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, SetThreadSelectedCpuSets};
+    note(what);
     if let Some(priority) = helper_priority().filter(|_| from < 3 || !many_at_normal()) {
         // SAFETY: this thread's own priority.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;
@@ -131,5 +178,18 @@ mod tests {
         assert!(fast_of(&[]).is_empty());
         assert!(!cpu_sets().is_empty());
         std::thread::spawn(|| keep_on_fast_cores("test")).join().unwrap();
+        // (the thread is noted, and its time is a number that does not fall)
+        let before = busy_by_kind().into_iter().find(|(n, _)| n == "test").expect("noted").1;
+        std::thread::spawn(|| {
+            keep_on_fast_cores("test");
+            let began = std::time::Instant::now();
+            while began.elapsed().as_millis() < 50 {
+                std::hint::black_box(0);
+            }
+        })
+        .join()
+        .unwrap();
+        let after = busy_by_kind().into_iter().find(|(n, _)| n == "test").expect("noted").1;
+        assert!(after > before, "{before} {after}");
     }
 }

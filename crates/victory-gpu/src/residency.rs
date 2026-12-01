@@ -49,12 +49,18 @@ struct Cpu {
     logical: usize,
     ours: u64,
     all: u64,
+    /// Our own threads by what they do ([`crate::cores::busy_by_kind`]) and
+    /// then `others` (the title's threads and the rest of the process): the
+    /// time each kind ran, in percent of one logical processor (300: three
+    /// of them all the time).
+    threads: String,
 }
 
 fn cpu_since_last() -> Cpu {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
     static LAST: std::sync::Mutex<Option<[u64; 3]>> = std::sync::Mutex::new(None);
+    static LAST_KINDS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
     let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
@@ -70,16 +76,36 @@ fn cpu_since_last() -> Cpu {
     let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let before = last.replace(now);
+    let kinds = crate::cores::busy_by_kind();
+    let kinds_before = std::mem::replace(&mut *LAST_KINDS.lock().unwrap_or_else(|e| e.into_inner()), kinds.clone());
     let Some(before) = before else {
-        return Cpu { logical, ours: 0, all: 0 };
+        return Cpu { logical, ours: 0, all: 0, threads: String::new() };
     };
     let total = now[2].saturating_sub(before[2]).max(1);
     let idle = now[1].saturating_sub(before[1]);
+    let process = now[0].saturating_sub(before[0]);
     Cpu {
         logical,
-        ours: now[0].saturating_sub(before[0]) * 100 / total,
+        ours: process * 100 / total,
         all: total.saturating_sub(idle) * 100 / total,
+        threads: threads_line(&kinds, &kinds_before, process, total / logical as u64),
     }
+}
+
+/// [`Cpu::threads`]: `kinds` now and `before` (100 ns each), the whole
+/// process's time between them and the time that passed on one processor.
+fn threads_line(kinds: &[(String, u64)], before: &[(String, u64)], process: u64, passed: u64) -> String {
+    let passed = passed.max(1);
+    let mut named = 0;
+    let mut out = String::new();
+    for (name, used) in kinds {
+        let was = before.iter().find(|(n, _)| n == name).map_or(0, |b| b.1);
+        let ran = used.saturating_sub(was);
+        named += ran;
+        out.push_str(&format!("{name} {}, ", ran * 100 / passed));
+    }
+    out.push_str(&format!("others {}", process.saturating_sub(named) * 100 / passed));
+    out
 }
 
 #[link(name = "ntdll", kind = "raw-dylib")]
@@ -245,6 +271,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         cpu_logical = cpu.logical,
         cpu_ours_percent = cpu.ours,
         cpu_all_programs_percent = cpu.all,
+        cpu_threads_percent_of_one = %cpu.threads,
         "memory ({when})"
     );
 }
@@ -589,6 +616,20 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_threads_line_gives_each_kind_its_share_of_one_processor() {
+        let kind = |n: &str, t| (n.to_owned(), t);
+        // One second on one processor is 10,000,000 of 100 ns.
+        let line = threads_line(
+            &[kind("list", 40_000_000), kind("submit", 9_000_000), kind("new", 500_000)],
+            &[kind("list", 9_000_000), kind("submit", 1_000_000)],
+            80_000_000,
+            10_000_000,
+        );
+        assert_eq!(line, "list 310, submit 80, new 5, others 405");
+        assert_eq!(threads_line(&[], &[], 0, 0), "others 0");
+    }
 
     #[test]
     fn the_performance_record_is_read_where_its_fields_are() {
