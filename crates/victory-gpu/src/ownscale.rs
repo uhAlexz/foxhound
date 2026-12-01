@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
-use crate::streamline::{COLOUR, OUTPUT, Upscale, plan};
+use crate::streamline::{COLOUR, OUTPUT, Upscale};
 
 const SHADER: &str = r#"
 #define RS "RootConstants(num32BitConstants=8, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
@@ -227,16 +227,20 @@ fn format_of(resource: crate::object::This, texture: &ID3D12Resource) -> (u32, D
 fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str> {
     let pass = pass().ok_or("the pass could not be made")?;
     let device = &crate::host::host().ok_or("no host")?.device;
-    let [(colour, colour_state), (output, output_state)] = [COLOUR, OUTPUT].map(|i| up.resources[i]);
+    // Whatever states the title says they are in: the pass reads the one
+    // as a compute shader's resource and writes the other, and the list
+    // knows where it left them.
+    const READ_BY_SHADERS: u32 = 0xc0;
+    const READ_BY_COMPUTE: u32 = 0x40;
+    const UNORDERED_ACCESS: u32 = 0x8;
+    let [colour, output] = [COLOUR, OUTPUT].map(|i| up.resources[i].0);
     crate::external::prepare_input(host, colour).ok_or("the colour could not be prepared")?;
-    let read = plan::input_state(colour_state);
-    let (from, state) = crate::external::host_texture(host, colour, read).ok_or("the colour has no host copy")?;
-    if state != read {
+    let (from, state) = crate::external::host_texture(host, colour, READ_BY_SHADERS).ok_or("the colour has no host copy")?;
+    if state & READ_BY_COMPUTE == 0 {
         return Err("the colour cannot be read by a shader");
     }
-    let written = plan::output_state(output_state);
-    let (to, state) = crate::external::host_texture(host, output, written).ok_or("the output has no host copy")?;
-    if state != written {
+    let (to, state) = crate::external::host_texture(host, output, UNORDERED_ACCESS).ok_or("the output has no host copy")?;
+    if state != UNORDERED_ACCESS {
         return Err("the output cannot be written by a shader (no unordered access)");
     }
     let (from_format, from_desc) = format_of(colour, &from);
