@@ -10540,6 +10540,11 @@ impl Host {
         {
             crate::book::made(b, || "an upload buffer".into());
         }
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            crate::sharedlive::made(b, crate::sharedlive::UPLOAD, size.max(1));
+        }
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
@@ -10600,6 +10605,11 @@ impl Host {
             && let Some(b) = &buffer
         {
             crate::book::made(b, || "a write-back upload buffer".into());
+        }
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            crate::sharedlive::made(b, crate::sharedlive::CACHED_UPLOAD, size.max(1));
         }
         match made {
             Ok(()) => Some((buffer?, data.cast())),
@@ -11783,6 +11793,7 @@ impl Host {
     /// it is fast too) and shaders read and write: for host copies of title
     /// memory that shaders write, which upload memory cannot be. Starts in
     /// the common state (buffers move out of it implicitly).
+    #[track_caller]
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         // (one made ahead, if it is of that size and one is in store: `crate::ahead`)
         if size == crate::ahead::SIZE
@@ -11794,7 +11805,9 @@ impl Host {
     }
 
     /// [`Host::shared_buffer`], made now.
+    #[track_caller]
     pub(crate) fn shared_buffer_now(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        let maker = crate::sharedlive::kind(std::panic::Location::caller().file());
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -11842,6 +11855,11 @@ impl Host {
             && let Some(b) = &buffer
         {
             crate::book::made(b, || "a shared buffer".into());
+        }
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            crate::sharedlive::made(b, maker, size.max(1));
         }
         match made {
             Ok(()) => Some((buffer?, data.cast())),

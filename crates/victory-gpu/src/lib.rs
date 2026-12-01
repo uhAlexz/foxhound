@@ -85,6 +85,7 @@ mod memory;
 mod reads;
 #[cfg(windows)]
 mod shadow;
+mod sharedlive;
 #[cfg(windows)]
 mod tiles;
 pub mod signature;
