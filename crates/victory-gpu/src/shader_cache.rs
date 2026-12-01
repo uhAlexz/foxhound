@@ -103,6 +103,17 @@ fn build() -> [u8; 32] {
             bytes.extend_from_slice(b"VICTORY_EARLY_DEPTH=1");
             bytes.push(0);
         }
+        // And whether shaders note the heap slots they read
+        // (`VICTORY_READ_TRACKING=1`), only while on, as above: the runs of
+        // 1 Dec on the RTX 3050 with it on took all 3,806 shaders from the
+        // cache made without it, and no slot was ever noted.
+        if victory_shader::emit::read_tracking() {
+            tracing::info!(
+                "VICTORY_READ_TRACKING=1: shaders are translated to note the heap slots they read (a cache of their own; the first run translates them again)"
+            );
+            bytes.extend_from_slice(b"VICTORY_READ_TRACKING=1");
+            bytes.push(0);
+        }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         bytes

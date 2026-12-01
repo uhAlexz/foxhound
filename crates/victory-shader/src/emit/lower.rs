@@ -1436,8 +1436,9 @@ fn own_bits_on() -> bool {
 }
 
 /// `VICTORY_READ_TRACKING=1`: pixel and compute shaders note the heap slots
-/// they take views from ([`super::shader::SLOT_READS`]); off by default.
-fn read_tracking() -> bool {
+/// they take views from ([`super::shader::SLOT_READS`]); off by default. Part
+/// of a translation cache's key while on.
+pub fn read_tracking() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_READ_TRACKING").is_some_and(|v| v == "1"))
 }
