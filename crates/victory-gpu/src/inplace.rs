@@ -216,11 +216,34 @@ fn run_pages(offset: u64, within: u64, len: u64) -> Option<(u64, u64)> {
 
 /// For the memory line: windows placed on the page pool's pieces since
 /// the start, the pieces opened as heaps now and their bytes.
-pub(crate) fn runs() -> [u64; 3] {
+/// And the asks turned down because the piece was not opened and would
+/// have taken the opened ones past [`most_opened`] or the shared memory
+/// past its line (`crate::residency::shared_takes`): a copy instead.
+pub(crate) fn runs() -> [u64; 4] {
     let heaps = SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
     let v = views();
     let bytes = heaps.iter().filter_map(|h| v.sections.iter().find(|s| s.0 == h.0)).map(|s| s.1).sum();
-    [RUNS[0].load(Ordering::Relaxed), heaps.len() as u64, bytes]
+    [RUNS[0].load(Ordering::Relaxed), heaps.len() as u64, bytes, NOT_OPENED.load(Ordering::Relaxed)]
+}
+
+static NOT_OPENED: AtomicU64 = AtomicU64::new(0);
+
+/// The most bytes of the page pool's pieces opened as heaps at once
+/// (`VICTORY_PER_PAGE_IN_PLACE_MB`, 768): an opened piece counts whole
+/// against the PC's memory shared with the card and is brought into RAM
+/// whole (the run of 1 Dec, [`runs_in_place`]; then with pieces of
+/// 256 MiB and no such line). Past it, and where less than an eighth of
+/// the shared budget would be left, a window in a piece not opened yet is
+/// a copy, as with the switch off. Pieces stay opened for the run.
+fn most_opened() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("VICTORY_PER_PAGE_IN_PLACE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(768) << 20)
+}
+
+/// Whether a piece of `bytes` may be opened beside the `opened` bytes
+/// that are, with `most` allowed.
+fn may_open(opened: u64, bytes: u64, most: u64) -> bool {
+    opened.saturating_add(bytes) <= most
 }
 
 fn place_run(start: u64, len: u64) -> Option<Placed> {
@@ -243,6 +266,14 @@ fn place_run(start: u64, len: u64) -> Option<Placed> {
             match heaps.iter().find(|h| h.0 == section) {
                 Some(found) => found.1.clone(),
                 None => {
+                    let sections = views().sections.clone();
+                    let size = |handle: usize| sections.iter().find(|s| s.0 == handle).map_or(0, |s| s.1);
+                    let opened: u64 = heaps.iter().map(|h| size(h.0)).sum();
+                    let bytes = size(section);
+                    if !may_open(opened, bytes, most_opened()) || !crate::residency::shared_takes(bytes) {
+                        NOT_OPENED.fetch_add(1, Ordering::Relaxed);
+                        return Ok(None);
+                    }
                     let heap = open(&host.device, From::Section(section))?;
                     heaps.push((section, heap.clone()));
                     heap
@@ -252,10 +283,11 @@ fn place_run(start: u64, len: u64) -> Option<Placed> {
         let buffer = place(&host.device, &heap, from, bytes)?;
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() } + bias;
-        Ok::<Placed, windows::core::Error>(Placed { buffer, heap, gpu, bias })
+        Ok::<Option<Placed>, windows::core::Error>(Some(Placed { buffer, heap, gpu, bias }))
     })();
     match made {
-        Ok(placed) => {
+        Ok(None) => None,
+        Ok(Some(placed)) => {
             counted(true, len);
             RUNS[0].fetch_add(1, Ordering::Relaxed);
             RUN_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).insert(start, start + len);
@@ -1756,6 +1788,16 @@ unsafe fn tile_probe_one(rig: &mut Rig, name: &str, properties: D3D12_HEAP_PROPE
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Pieces are opened up to the line and not past it.
+    #[test]
+    fn pieces_are_opened_up_to_the_line() {
+        let mb = 1u64 << 20;
+        assert!(may_open(0, 16 * mb, 768 * mb));
+        assert!(may_open(752 * mb, 16 * mb, 768 * mb));
+        assert!(!may_open(760 * mb, 16 * mb, 768 * mb));
+        assert!(!may_open(0, 256 * mb, 128 * mb));
+    }
 
     /// A run's pages in its section: from the page its first byte is in.
     #[test]

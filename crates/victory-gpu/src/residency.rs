@@ -151,6 +151,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         windows_placed_on_pool = crate::inplace::runs()[0],
         pool_pieces_opened = crate::inplace::runs()[1],
         pool_pieces_opened_mib = crate::inplace::runs()[2] >> 20,
+        pool_pieces_not_opened = crate::inplace::runs()[3],
         shared_short_sweeps = crate::shadow::SHORT[0].load(Ordering::Relaxed),
         window_buffers_refused = crate::shadow::SHORT[1].load(Ordering::Relaxed),
         windows_let_go_for_room = crate::shadow::SHORT[2].load(Ordering::Relaxed),
@@ -272,6 +273,14 @@ pub(crate) fn shared_short() -> u8 {
         return 0;
     }
     sample_shared(crate::host::coarse_ms()).map_or(0, |(budget, used)| short_for(budget, used))
+}
+
+/// Whether `more` bytes of the PC's memory shared with the card can be
+/// taken with an eighth of its budget still free (true when Windows says
+/// nothing of it): for a piece of the page pool opened as a heap
+/// (`crate::inplace`), which counts whole.
+pub(crate) fn shared_takes(more: u64) -> bool {
+    sample_shared(crate::host::coarse_ms()).is_none_or(|(budget, used)| used.saturating_add(more) <= budget - budget / 8)
 }
 
 /// Shared memory left under its budget below which [`braking`] holds too.

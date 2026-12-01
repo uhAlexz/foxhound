@@ -430,14 +430,26 @@ fn chunked() -> bool {
     *ON
 }
 
-/// The pages of one piece with [`chunked`]: 256 MiB
-/// (`VICTORY_POOL_CHUNK_MB`, 64 to 1024).
+/// The pages of one piece with [`chunked`]: 256 MiB, or 16 MiB with
+/// `VICTORY_PER_PAGE_IN_PLACE=1` (`VICTORY_POOL_CHUNK_MB`, 8 to 1024).
+///
+/// A piece the GPU side opens as a heap counts whole against the PC's
+/// memory shared with the card, however little of it is read in place
+/// (run of 1 Dec, 16 GB, RTX 3050: some 3 GB for 101 MB of windows, and
+/// the run ended): small pieces keep what is opened near what is read.
+/// They cost a section and a kept view each (some 300 for the title's
+/// pool), and a mapping over a piece's end is two views.
 fn chunk_pages() -> usize {
     static PAGES: LazyLock<usize> = LazyLock::new(|| {
-        let mb = std::env::var("VICTORY_POOL_CHUNK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(256);
-        (mb.clamp(64, 1024) << 20) / PAGE
+        let in_place = std::env::var_os("VICTORY_PER_PAGE_IN_PLACE").is_some_and(|v| v == "1");
+        chunk_pages_for(std::env::var("VICTORY_POOL_CHUNK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()), in_place)
     });
     *PAGES
+}
+
+fn chunk_pages_for(asked_mb: Option<usize>, in_place: bool) -> usize {
+    let mb = asked_mb.unwrap_or(if in_place { 16 } else { 256 });
+    (mb.clamp(8, 1024) << 20) / PAGE
 }
 
 /// Pieces made committed, their bytes, and pieces Windows refused to
