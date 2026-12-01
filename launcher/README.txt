@@ -76,6 +76,49 @@ Frame rate       The title's own 30 fps / a 60 fps target (experimental).
 Process priority Normal / above normal / high.
 Further switches One NAME=value a line; see the repository's README.
 
+Test runs
+---------
+Run 12: In Performance, set RAM/VRAM ownership to "Check what can stay in
+RAM only (log only)". Launch the game, play for 3 minutes, and send the log.
+Run 13: In Performance, set RAM/VRAM ownership to "Address windows in
+RAM only (experimental)". Launch the game, play for 3 minutes, and note any
+picture problems or stalls.
+
+Run C: In Performance, set RAM/VRAM ownership to "Address windows in
+RAM only (experimental)" and Address windows to "4 MB each (tested)".
+Launch the game, play for 3 minutes, and send the log.
+Run E: After Run C, keep its settings and set Texture read tracking to
+"On (experimental)" in Performance. Wait for the
+pipelines to build on first start, then take the same route. Report how
+quickly models and lighting load, any black or flickering textures, and FPS.
+
+Previous package (Runs F and G):
+Run F: In Performance, set Game memory layout to "Per page (experimental)".
+This enables in-place reads. Leave every other launcher setting at its default:
+RAM/VRAM ownership at
+"Copy on both sides (tested)", Address windows at "4 MB each (tested)", and
+Texture read tracking at "Off (tested)". Load the same save, set in-game
+textures to Low, and take the same route past the robbery. Send the log.
+Run G: Only if Run F has FPS or picture problems, repeat it with Game memory
+layout set to "Per page, no in-place reads (experimental)". Keep the other
+settings, save, and route the same, and send the log.
+
+Current package:
+Run H: In Performance, set Game memory layout to "Per page (experimental)"
+with budget rules on and in-place reads off. Leave everything else at default.
+Use the same save, set in-game textures to Low, and take the same route past
+the robbery. Report FPS and send the log.
+After Run H, repeat its route for a few minutes in each of these separate
+diagnostic runs. Use Run H's settings except for the one change below.
+Send the log from each run and restore that setting before the next run.
+  Card frame timing: "On (log only)".
+  Texture recheck: "On (diagnostic)".
+  Write-combine back copies: "Allowed (diagnostic)".
+  Texture block compaction: "On (experimental)".
+Run I: Only if FPS or the picture is worse in Run H, repeat it with Game
+memory layout set to "Per page, no budget rules (experimental)". Keep the
+other settings, save, and route the same. Report FPS and send the log.
+
 Where things are
 ----------------
 Settings   %LOCALAPPDATA%\foxhound\launcher.ini

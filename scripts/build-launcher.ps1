@@ -1,4 +1,4 @@
-# Builds the launcher (launcher\Launcher.cs) into target\launcher\Frosthound.exe with the C# compiler of the
+# Builds the launcher into target\launcher\Frosthound.exe with the C# compiler of the
 # .NET Framework that Windows 10 and 11 have; nothing to install.
 #   .\scripts\build-launcher.ps1
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
@@ -12,7 +12,10 @@ if (-not (Test-Path $csc)) { throw "No $csc (the .NET Framework 4 compiler)." }
 $out = Join-Path $repo 'target\launcher'
 New-Item -ItemType Directory -Force $out | Out-Null
 $exe = Join-Path $out 'Frosthound.exe'
-& $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll (Join-Path $repo 'launcher\Launcher.cs')
+$wpf = Join-Path (Split-Path $csc -Parent) 'WPF'
+& $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll -r:System.Xaml.dll `
+    "-r:$wpf\WindowsBase.dll" "-r:$wpf\PresentationCore.dll" "-r:$wpf\PresentationFramework.dll" "-r:$wpf\WindowsFormsIntegration.dll" `
+    (Join-Path $repo 'launcher\Launcher.cs') (Join-Path $repo 'launcher\FluentLauncher.cs')
 if ($LASTEXITCODE -ne 0) { throw 'the launcher did not compile' }
 "built $exe"
 if ($Package) {
