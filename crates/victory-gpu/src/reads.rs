@@ -12,6 +12,15 @@
 //! held so, the card over its budget). A read between the copy and the
 //! clear is missed: a slot counts as unread only after [`UNREAD`] samples
 //! without one.
+//!
+//! Samples are counted for this only while the title draws its world: one
+//! in which far fewer slots were read than usual (a map or a menu open, a
+//! loading screen) ages no slot ([`CLOCK`]). And a slot held back as unread
+//! leaves the texture queue until a shader reads it again ([`park`]). (Run
+//! of 1 Dec, the first with tracking at work: two samples of 61 and 65
+//! slots read among ones of 4,000 to 11,000 were followed by 300,000
+//! textures made null, and the queue held 80,000 due slots looked at again
+//! and again, the oldest new texture 2,360 frames late.)
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering::Relaxed};
@@ -35,6 +44,55 @@ pub(crate) fn on() -> bool {
 /// since the start the slots made null for want of reads while the card
 /// was full and those left waiting so.
 pub(crate) static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// The samples that age slots: those in which the title drew its world.
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// The slots read in a sample lately, 16 times over (a running mean).
+static USUAL: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a sample with `read` slots read ages the slots: not one with
+/// under a quarter of the `usual` (16 times over) reads. Returns the new
+/// `usual` with it; a quiet sample leaves that as it was, so a long menu
+/// does not become the usual.
+fn ages(read: u64, usual: u64) -> (bool, u64) {
+    if usual == 0 {
+        return (true, read * 16);
+    }
+    if read * 64 < usual {
+        return (false, usual);
+    }
+    (true, usual - usual / 16 + read)
+}
+
+/// The slots held back as unread ([`park`]).
+static PARKED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Heap slot `slot` was held back as unread and left the texture queue:
+/// [`read_again`] hands it back once a shader reads it.
+pub(crate) fn park(slot: u32) {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+}
+
+/// The parked slots a shader read since: taken out of the parked ones, for
+/// the texture queue to hold as due again.
+pub(crate) fn read_again() -> Vec<u32> {
+    let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+    if parked.is_empty() {
+        return Vec::new();
+    }
+    parked.sort_unstable();
+    parked.dedup();
+    let mut again = Vec::new();
+    parked.retain(|&slot| {
+        let read = unread_samples(slot).is_none_or(|n| n < UNREAD);
+        if read {
+            again.push(slot);
+        }
+        !read
+    });
+    again
+}
 
 struct Reads {
     card: ID3D12Resource,
@@ -150,14 +208,15 @@ pub(crate) fn tick() {
                 return;
             }
             let seen = std::slice::from_raw_parts(r.seen, SLOTS as usize);
-            let sample = COUNTS[0].fetch_add(1, Relaxed) + 1;
-            let now = stamp(sample);
+            COUNTS[0].fetch_add(1, Relaxed);
+            let read = seen.iter().filter(|&&s| s != 0).count() as u64;
+            let (ages, usual) = ages(read, USUAL.load(Relaxed));
+            USUAL.store(usual, Relaxed);
+            let now = stamp(if ages { CLOCK.fetch_add(1, Relaxed) + 1 } else { CLOCK.load(Relaxed) });
             let last = last();
-            let mut read = 0;
             for (at, &s) in seen.iter().enumerate() {
                 if s != 0 {
                     last[at].store(now, Relaxed);
-                    read += 1;
                 }
             }
             COUNTS[1].store(read, Relaxed);
@@ -184,14 +243,14 @@ pub(crate) fn tick() {
     }
 }
 
-/// Samples since a shader last read heap slot `slot` (all of them if none
-/// did). None while tracking is off or has fewer than [`UNREAD`] + 1
-/// samples.
+/// Samples that age slots ([`CLOCK`]) since a shader last read heap slot
+/// `slot` (all of them if none did). None while tracking is off or has
+/// fewer than [`UNREAD`] + 1 of them.
 pub(crate) fn unread_samples(slot: u32) -> Option<u64> {
     if !on() {
         return None;
     }
-    let sample = COUNTS[0].load(Relaxed);
+    let sample = CLOCK.load(Relaxed);
     if sample <= UNREAD {
         return None;
     }
@@ -201,4 +260,21 @@ pub(crate) fn unread_samples(slot: u32) -> Option<u64> {
     } else {
         u64::from(stamp(sample).wrapping_sub(last))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_with_few_reads_ages_no_slot() {
+        let (aged, usual) = ages(8000, 0);
+        assert!(aged && usual == 8000 * 16);
+        // A menu: 61 slots read against 8,000.
+        assert_eq!(ages(61, usual), (false, usual));
+        // A quieter place still counts, and moves the usual.
+        let (aged, less) = ages(4000, usual);
+        assert!(aged && less < usual && less > 4000 * 16);
+        assert_eq!(ages(0, 0), (true, 0));
+    }
 }
