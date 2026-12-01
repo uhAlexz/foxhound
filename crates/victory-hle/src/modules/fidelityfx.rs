@@ -120,6 +120,8 @@ struct Created {
     /// Made smaller than asked for the shipping FSR4 (DLSS on): the title's
     /// own upscaling must not run on it at the size asked.
     clamped: bool,
+    /// The upscalings are our own pass's (`small_scene` 3).
+    ours: bool,
 }
 
 static CONTEXTS: Mutex<Option<HashMap<usize, Created>>> = Mutex::new(None);
@@ -289,7 +291,8 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
     }
     // SAFETY: the context was made.
     let handle = unsafe { *context } as usize;
-    let created = Created { flags: asked.flags, max_render: asked.max_render, max_output: asked.max_output, clamped };
+    let created =
+        Created { flags: asked.flags, max_render: asked.max_render, max_output: asked.max_output, clamped, ours: small && small_scene() == 3 };
     tracing::info!(
         context = format_args!("{handle:#x}"),
         flags = format_args!("{:#x}", created.flags),
@@ -373,6 +376,9 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
         unsafe { at.write(was) };
         r
     };
+    if created.ours && victory_gpu::ownscale::upscale(&up) {
+        return OK;
+    }
     match streamline::upscale(&up) {
         Taken::Dlss => OK,
         Taken::Noted => own(),
@@ -523,7 +529,7 @@ mod tests {
     /// the context's largest is the output.
     #[test]
     fn a_dispatch_reads_as_its_upscaling() {
-        let created = Created { flags: 0x29, max_render: [2560, 1440], max_output: [2560, 1440], clamped: false };
+        let created = Created { flags: 0x29, max_render: [2560, 1440], max_output: [2560, 1440], clamped: false, ours: false };
         let up = upscale(&dispatch([2560, 1440]), &created, 0xabc);
         assert_eq!(up.context, 0xabc);
         assert_eq!(up.list as usize, 0x1000);
@@ -631,7 +637,7 @@ mod tests {
         assert_eq!(provenance, if mode == "1" { Provenance::Hle } else { Provenance::Title });
         let mut context = 0xabc as *mut c_void;
         contexts(|c| c.insert(context as usize, Created {
-            flags: 0, max_render: [1280, 720], max_output: [1920, 1080], clamped: false,
+            flags: 0, max_render: [1280, 720], max_output: [1920, 1080], clamped: false, ours: false,
         }));
         let mut d = dispatch([1920, 1080]);
         for reset in [0, 1] {
