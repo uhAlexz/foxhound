@@ -1199,6 +1199,72 @@ fn census_of(spans: &[(u64, u64, bool)]) -> Vec<String> {
     lines
 }
 
+/// The bytes of `[at, at + len)` that are committed memory, as Windows
+/// says region by region.
+fn committed_bytes(at: usize, len: usize) -> u64 {
+    let end = at.saturating_add(len);
+    let (mut from, mut bytes) = (at, 0u64);
+    while from < end {
+        // SAFETY: plain data filled in by the query.
+        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out pointer of the right size.
+        if unsafe { mem::VirtualQuery(from as *const c_void, &mut info, size_of_val(&info)) } == 0 {
+            break;
+        }
+        let reach = (info.BaseAddress as usize).saturating_add(info.RegionSize).min(end);
+        if reach <= from {
+            break;
+        }
+        if info.State == mem::MEM_COMMIT {
+            bytes += (reach - from) as u64;
+        }
+        from = reach;
+    }
+    bytes
+}
+
+/// The census lines for the windows outside buffers alone: how much of
+/// what they hold is memory the title has at all, and what the ranges
+/// asked for in them (`asks`: lowest and highest address, taken to whole
+/// 64 KiB pages) lie in. A window is a whole cell of the grid whatever was
+/// asked: this says what a copy, a tile mapping or an opening cut by the
+/// title's own pages would have to hold.
+fn census_of_windows(spans: &[(u64, u64, bool)], asks: &[(u64, u64)]) -> Vec<String> {
+    let (mut held, mut there) = (0u64, 0u64);
+    for &(start, len, _) in spans.iter().filter(|s| s.2) {
+        held += len;
+        there += committed_bytes(start as usize, len as usize);
+    }
+    let mut lines = vec![format!(
+        "census, windows outside buffers hold {} MB, of them {} MB over memory the title has committed or mapped now",
+        held >> 20,
+        there >> 20
+    )];
+    let mut known = Vec::new();
+    let (mut tally, mut there) = (Tally::default(), 0u64);
+    for &(from, to) in asks {
+        let at = from as usize & !(K64 - 1);
+        let len = (to as usize).next_multiple_of(K64) - at;
+        let kind = kind_of(at, len, &mut known);
+        tally.0[kind].0 += 1;
+        tally.0[kind].1 += len as u64;
+        there += committed_bytes(at, len);
+    }
+    let all = tally.0.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    lines.push(format!(
+        "census, the ranges asked for in windows, in whole 64 KiB pages: {} of {} MB, of them {} MB committed or mapped now",
+        all.0,
+        all.1 >> 20,
+        there >> 20
+    ));
+    for (kind, &(n, bytes)) in KINDS.iter().zip(&tally.0) {
+        if n > 0 {
+            lines.push(format!("census,   asked, {kind}: {n} of {} MB", bytes >> 20));
+        }
+    }
+    lines
+}
+
 /// With [`probe_level`] 2: one part of the title's own private memory
 /// (the start of the biggest such title buffer, 4 MiB at most) is opened
 /// for a moment, a buffer placed, 64 KiB read by the GPU and compared
@@ -1291,13 +1357,17 @@ pub(crate) fn tick() {
     let due = match DONE.load(Ordering::Relaxed) {
         0 => now >= started + 30_000,
         1 => now >= started + 150_000,
-        _ => false,
+        // And every 150 s from then on: the windows grow with the areas.
+        n => now >= started + n * 150_000,
     };
     if due {
         let which = DONE.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
             let spans = crate::shadow::spans();
             for line in census_of(&spans) {
+                tracing::info!("in place {line}");
+            }
+            for line in census_of_windows(&spans, &crate::shadow::window_asks()) {
                 tracing::info!("in place {line}");
             }
             if which == 0 && probe_level() >= 2 {
