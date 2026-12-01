@@ -3497,15 +3497,29 @@ pub(crate) fn let_go_idle() {
         // and Windows refused the uploads (Frosthound, 16 GB, RTX 3050).
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
         let idle_ms = if crate::residency::braking() { idle_ms.min(1000) } else { idle_ms };
+        // For the memory line: windows used lately, and idle ones held by a
+        // list or a slot of ours (a slot keeps what it views).
+        let mut kept = [0u64; 4];
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
-                Arc::strong_count(s) == 1
-                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
-                    && crate::host::references(&s.buffer) == 1
+                if !crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES) {
+                    kept[0] += 1;
+                    kept[1] += s.len;
+                    return false;
+                }
+                let free = Arc::strong_count(s) == 1 && crate::host::references(&s.buffer) == 1;
+                if !free {
+                    kept[2] += 1;
+                    kept[3] += s.len;
+                }
+                free
             })
             .map(|(key, _)| *key)
             .collect();
+        for (at, n) in kept.into_iter().enumerate() {
+            WINDOWS_KEPT[at].store(n, Ordering::Relaxed);
+        }
         idle.into_iter().filter_map(|key| map.remove(&key)).collect()
     };
     if !gone.is_empty() {
@@ -3522,6 +3536,12 @@ pub(crate) fn let_go_idle() {
         crate::host::retire(shadow);
     }
 }
+
+/// For the memory line, at the last sweep: windows outside buffers used
+/// lately and their bytes, and idle ones a list or slot still holds and
+/// their bytes.
+pub(crate) static WINDOWS_KEPT: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// For the memory line: host copies alive and their bytes, of them the
 /// windows of memory outside buffers and their bytes, and the snapshot
