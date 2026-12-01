@@ -53,39 +53,46 @@ static USUAL: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a sample with `read` slots read ages the slots: not one with
 /// under a quarter of the `usual` (16 times over) reads. Returns the new
-/// `usual` with it; a quiet sample leaves that as it was, so a long menu
-/// does not become the usual.
+/// `usual` with it; a quiet sample lowers that by a 32nd only, so a menu
+/// does not become the usual, and a place with a fifth of the reads of the
+/// one before does within a quarter of a minute.
 fn ages(read: u64, usual: u64) -> (bool, u64) {
     if usual == 0 {
         return (true, read * 16);
     }
     if read * 64 < usual {
-        return (false, usual);
+        return (false, usual - usual / 32);
     }
     (true, usual - usual / 16 + read)
 }
 
-/// The slots held back as unread ([`park`]).
-static PARKED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The slots held back as unread ([`park`]), each with its heap.
+static PARKED: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
 
-/// Heap slot `slot` was held back as unread and left the texture queue:
-/// [`read_again`] hands it back once a shader reads it.
-pub(crate) fn park(slot: u32) {
-    PARKED.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+/// Slot `slot` of the host heap `heap` was held back as unread and left the
+/// texture queue: [`read_again`] hands it back once a shader reads it.
+pub(crate) fn park(heap: u64, slot: u32) {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).push((heap, slot));
 }
 
-/// The parked slots a shader read since: taken out of the parked ones, for
-/// the texture queue to hold as due again.
-pub(crate) fn read_again() -> Vec<u32> {
+/// The parked slots of the host heap `heap` a shader read since: taken out
+/// of the parked ones, for that heap's texture queue to hold as due again.
+/// Those of other heaps stay parked for their own.
+pub(crate) fn read_again(heap: u64) -> Vec<u32> {
     let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
     if parked.is_empty() {
         return Vec::new();
     }
     parked.sort_unstable();
     parked.dedup();
+    read_of(&mut parked, heap, |slot| unread_samples(slot).is_none_or(|n| n < UNREAD))
+}
+
+/// Takes out of `parked` the slots of `heap` that `read` says were read.
+fn read_of(parked: &mut Vec<(u64, u32)>, heap: u64, read: impl Fn(u32) -> bool) -> Vec<u32> {
     let mut again = Vec::new();
-    parked.retain(|&slot| {
-        let read = unread_samples(slot).is_none_or(|n| n < UNREAD);
+    parked.retain(|&(of, slot)| {
+        let read = of == heap && read(slot);
         if read {
             again.push(slot);
         }
@@ -271,10 +278,28 @@ mod tests {
         let (aged, usual) = ages(8000, 0);
         assert!(aged && usual == 8000 * 16);
         // A menu: 61 slots read against 8,000.
-        assert_eq!(ages(61, usual), (false, usual));
+        assert_eq!(ages(61, usual), (false, usual - usual / 32));
+        // A place that stays at a fifth of the reads becomes the usual.
+        let mut settling = usual;
+        let quiet = (0..16).take_while(|_| {
+            let (aged, next) = ages(1600, settling);
+            settling = next;
+            !aged
+        });
+        assert!((1..16).contains(&quiet.count()));
         // A quieter place still counts, and moves the usual.
         let (aged, less) = ages(4000, usual);
         assert!(aged && less < usual && less > 4000 * 16);
         assert_eq!(ages(0, 0), (true, 0));
+    }
+
+    #[test]
+    fn a_parked_slot_is_handed_back_to_its_own_heap_only() {
+        let mut parked = vec![(1, 7), (2, 7), (1, 9)];
+        assert!(read_of(&mut parked, 3, |_| true).is_empty());
+        assert_eq!(read_of(&mut parked, 2, |slot| slot == 7), [7]);
+        assert_eq!(parked, [(1, 7), (1, 9)]);
+        assert_eq!(read_of(&mut parked, 1, |slot| slot == 9), [9]);
+        assert_eq!(parked, [(1, 7)]);
     }
 }

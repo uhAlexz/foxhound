@@ -3591,7 +3591,7 @@ impl State {
                 // Out of the queue until a shader reads it: looked at again
                 // after some frames, these were most of what the pass
                 // looked at.
-                crate::reads::park(index);
+                host.texture_slot_park(index);
                 tells.tell(index, write, Told::Done(None));
                 continue;
             }

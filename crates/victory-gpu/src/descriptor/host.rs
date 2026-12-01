@@ -3291,6 +3291,12 @@ impl HostHeap {
         slots.len()
     }
 
+    /// Title slot `index` is held back as unread and leaves the texture
+    /// queue until a shader reads it ([`crate::reads::park`]).
+    pub(crate) fn texture_slot_park(&self, index: u32) {
+        crate::reads::park(self.id, index);
+    }
+
     /// With `VICTORY_READ_TRACKING=1`: the slots held back as unread that a
     /// shader read since are due again ([`crate::reads::park`]). Returns
     /// how many.
@@ -3298,7 +3304,7 @@ impl HostHeap {
         if self.sampler || !crate::reads::on() {
             return 0;
         }
-        let slots = crate::reads::read_again();
+        let slots = crate::reads::read_again(self.id);
         if slots.is_empty() {
             return 0;
         }
