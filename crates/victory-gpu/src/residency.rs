@@ -102,14 +102,16 @@ unsafe extern "system" {
 fn paged_in(free: u64) -> Option<[u64; 3]> {
     static LAST: std::sync::Mutex<Option<(u32, u32, std::time::Instant)>> = std::sync::Mutex::new(None);
     // Larger than the record on any Windows (344 bytes on 10 and 11).
-    let mut record = [0u32; 256];
+    // (Of 64-bit numbers: the kernel wants its alignment.)
+    let mut record = [0u64; 128];
     let mut needed = 0u32;
     // SAFETY: a buffer of the length given; the kernel writes plain numbers.
     let status = unsafe { NtQuerySystemInformation(2, record.as_mut_ptr().cast(), size_of_val(&record) as u32, &mut needed) };
     if status < 0 {
         return None;
     }
-    let (free_pages, read, reads) = performance_fields(&record);
+    let dwords: Vec<u32> = record.iter().flat_map(|q| [*q as u32, (*q >> 32) as u32]).collect();
+    let (free_pages, read, reads) = performance_fields(&dwords);
     if !plausible(free_pages, free) {
         return None;
     }
