@@ -220,6 +220,20 @@ fn recheck_on() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_HEAP_RECHECK_ON"))
 }
 
+/// Frames between the looks of [`recheck_on`] (`VICTORY_HEAP_RECHECK_EVERY`,
+/// 30 at least; 400 unless given: 40 s at Run G's 10 frames a second, a
+/// long time to show a texture as it was). The looks a frame grow as it
+/// shrinks: at 100, with 13,000 slots, some 130 of 48 KiB. Not measured.
+fn recheck_every() -> u64 {
+    static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("VICTORY_HEAP_RECHECK_EVERY")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(RECHECK_FRAMES[4], |frames| frames.max(30))
+    })
+}
+
 /// Frames ahead the pass before a bake takes slots from that are due only
 /// then ([`bake_exact`]): those of notices (1 and 2), and the first looks
 /// again ([`RECHECK_FRAMES`]), these at the frame's first bake alone (a
@@ -3485,7 +3499,7 @@ impl State {
                     outcome(slot_outcome::UNCHANGED);
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
                         Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
-                        None if recheck_on() => Told::Recheck(frame + RECHECK_FRAMES[4], (at, len), print, looks, uploaded),
+                        None if recheck_on() => Told::Recheck(frame + recheck_every(), (at, len), print, looks, uploaded),
                         None => Told::Done(None),
                     });
                     continue;
