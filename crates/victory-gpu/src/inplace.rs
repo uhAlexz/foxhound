@@ -1394,9 +1394,43 @@ fn committed_bytes(at: usize, len: usize) -> u64 {
     bytes
 }
 
-/// How far from `at` on (below `end`) memory is committed without a gap:
-/// the first address that is not, or `end`.
+/// How far from `at` on (below `end`) the title has memory without a gap:
+/// the first address where it has none, or `end`. Views the runtime keeps
+/// in its books alone (`VICTORY_SOFT_VIEWS`) are placeholders to Windows
+/// and the title's memory all the same (as `crate::texture::committed`
+/// takes them); lazily mapped ones are made real before Windows is asked.
 pub(crate) fn committed_reach(at: usize, end: usize) -> usize {
+    if at >= end {
+        return at.min(end);
+    }
+    if crate::watch::soft().is_some() {
+        return reach_over(at, end, &crate::watch::soft_runs(at, end - at), committed_by_windows);
+    }
+    crate::watch::materialize(at, end - at);
+    committed_by_windows(at, end)
+}
+
+/// [`committed_reach`] with `runs` (address, bytes; rising) taken for
+/// there and `asked` (from, to: how far) put to the host for the rest.
+fn reach_over(at: usize, end: usize, runs: &[(usize, usize)], asked: impl Fn(usize, usize) -> usize) -> usize {
+    let mut from = at;
+    for &(run, bytes) in runs {
+        if from >= end {
+            break;
+        }
+        if run > from {
+            from = asked(from, run.min(end));
+            if from < run {
+                return from.min(end);
+            }
+        }
+        from = from.max(run.saturating_add(bytes));
+    }
+    if from < end { asked(from, end) } else { end }
+}
+
+/// [`committed_reach`], by Windows' word alone.
+fn committed_by_windows(at: usize, end: usize) -> usize {
     let mut from = at;
     while from < end {
         // SAFETY: plain data filled in by the query.
@@ -1788,6 +1822,21 @@ unsafe fn tile_probe_one(rig: &mut Rig, name: &str, properties: D3D12_HEAP_PROPE
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A root view's reach with `VICTORY_SOFT_VIEWS`: a view in the
+    /// runtime's books alone is the title's memory, not the data's end.
+    #[test]
+    fn a_reach_goes_over_views_in_the_books_alone() {
+        // Windows has [0, 30) and [60, 70); the books alone have [30, 60).
+        let windows = |from: usize, to: usize| if from < 30 { to.min(30) } else if (60..70).contains(&from) { to.min(70) } else { from };
+        assert_eq!(reach_over(10, 100, &[], windows), 30);
+        assert_eq!(reach_over(10, 100, &[(30, 30)], windows), 70);
+        assert_eq!(reach_over(40, 100, &[(40, 20)], windows), 70);
+        assert_eq!(reach_over(10, 50, &[(30, 20)], windows), 50);
+        // A gap before the view ends the reach there.
+        assert_eq!(reach_over(10, 100, &[(40, 20)], windows), 30);
+        assert_eq!(reach_over(10, 100, &[(30, 30), (80, 20)], windows), 70);
+    }
 
     /// Pieces are opened up to the line and not past it.
     #[test]
