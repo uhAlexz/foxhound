@@ -574,6 +574,22 @@ namespace Foxhound
                     new string[] { "off", "on" },
                     new string[] { "Off (tested)", "On (experimental)" },
                     "When the card is over its memory budget, move textures out of sparsely used blocks so empty blocks can be freed. Moved textures are uploaded again."),
+                new Opt("smallscene", "Smaller scene (experimental)", false, "off",
+                    new string[] { "off", "3", "2", "1" },
+                    new string[] { "Off (tested)", "From 960x540 (Frosthound upscale, try first)", "From 1920x1080 (experimental)", "From 1280x720 (experimental)" },
+                    "Use the 1080p Series S profile. All three choices render a 960x540 scene. Frosthound upscales it in one pass on the card, or falls back to the game's 1280x720 setup if its pass cannot run. For the game's upscaler, the sizes describe its input setup, not the scene size. The 1920x1080 setup uses more card memory."),
+                new Opt("upscalejitter", "Upscale tremble fix (unverified)", false, "off",
+                    new string[] { "off", "-1", "0" },
+                    new string[] { "Off", "Shift -1", "Shift 0" },
+                    "Only try this if the picture trembles by a pixel with Frosthound upscale. The shift direction has not been verified."),
+                new Opt("texturemaxside", "Texture size limit (experimental)", false, "off",
+                    new string[] { "off", "2048", "1024", "512" },
+                    new string[] { "Off (tested)", "2048 (milder)", "1024 (suggested)", "512 (stronger)" },
+                    "For eligible compressed textures, keep only the mip level whose longer side is at most this many texels and the smaller levels on the card."),
+                new Opt("ownupscale", "Frosthound upscale at normal scene (experimental)", false, "off",
+                    new string[] { "off", "on" },
+                    new string[] { "Off (tested)", "On (experimental)" },
+                    "On the 1080p Series S profile, Frosthound's simple upscale pass replaces the game's upscaler at the usual 1280x720 scene. Edges may shimmer more, and the performance gain is unknown."),
                 new Opt("commitcap", "Memory cap", false, "off",
                     new string[] { "off", "20gb" },
                     new string[] { "Off (as before)", "20 GB for the game (experimental)" },
@@ -621,6 +637,7 @@ namespace Foxhound
         // whether the shaders are gone through again.
         public static readonly string[] NotOfShaders = {
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
+            "VICTORY_FSR_PATH", "VICTORY_FSR_SMALL_SCENE", "VICTORY_OWN_UPSCALE", "VICTORY_OWN_UPSCALE_JITTER", "VICTORY_TEXTURE_MAX_SIDE",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_COMMIT_CAP_MB", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_CARD_TIMES", "VICTORY_HEAP_RECHECK_ON", "VICTORY_POOL_COMPACT", "VICTORY_PER_PAGE", "VICTORY_PER_PAGE_IN_PLACE", "VICTORY_PER_PAGE_IN_PLACE_MB", "VICTORY_PER_PAGE_BUDGET", "VICTORY_POOL_CHUNK_MB", "VICTORY_REFRESH_FILTER", "VICTORY_VIEW_SHARDS", "VICTORY_INDIRECT_PIPELINE_REUSE", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
@@ -662,7 +679,14 @@ namespace Foxhound
             string res = s.Get("resolution", "1440");
             if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
             string dlss = s.Get("dlss", "quality");
-            if (dlss != "off" && DlssUsable(s, card))
+            string smallScene = s.Get("smallscene", "off");
+            if (smallScene == "1" || smallScene == "2" || smallScene == "3")
+            {
+                env["VICTORY_FSR_PATH"] = "1";
+                env["VICTORY_DLSS_MODE"] = "performance";
+                env["VICTORY_FSR_SMALL_SCENE"] = smallScene;
+            }
+            else if (dlss != "off" && DlssUsable(s, card))
             {
                 env["VICTORY_DLSS"] = "1";
                 env["VICTORY_DLSS_MODE"] = dlss;
@@ -675,6 +699,11 @@ namespace Foxhound
                     if (fg != "1" && card.Rtx50) env["VICTORY_FRAMEGEN_FRAMES"] = fg;
                 }
             }
+            string upscaleJitter = s.Get("upscalejitter", "off");
+            if (upscaleJitter == "-1" || upscaleJitter == "0") env["VICTORY_OWN_UPSCALE_JITTER"] = upscaleJitter;
+            if (s.Get("ownupscale", "off") == "on") env["VICTORY_OWN_UPSCALE"] = "1";
+            string maxSide = s.Get("texturemaxside", "off");
+            if (maxSide == "2048" || maxSide == "1024" || maxSide == "512") env["VICTORY_TEXTURE_MAX_SIDE"] = maxSide;
             double limit;
             if (double.TryParse(s.Get("vram", "auto"), out limit)) env["VICTORY_VRAM_BUDGET_MB"] = ((int)(limit * 1024)).ToString();
             string textures = s.Get("textures", "auto");

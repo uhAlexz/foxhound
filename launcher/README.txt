@@ -108,23 +108,49 @@ Run H: In Performance, set Game memory layout to "Per page (experimental)"
 with budget rules on and in-place reads off. Leave everything else at default.
 Use the same save, set in-game textures to Low, and take the same route past
 the robbery. Report FPS and send the log.
-After Run H, repeat its route for a few minutes in each of these separate
-diagnostic runs. Use Run H's settings except for the one change below.
-Send the log from each run and restore that setting before the next run.
-  Card frame timing: "On (log only)".
+After Run H, take the same route for a few minutes with Card frame timing
+set to "On (log only)". Send the log and restore the setting.
+
+For the runs below, take the same route for a few minutes, send each log,
+and restore the settings you changed before the next run.
+
+1. Texture size limit (low risk): On Run H's settings, choose "1024 (suggested)"
+   in Performance > Texture size limit. Surfaces will look less sharp up
+   close. The amount of card memory freed is unknown. A shader reading by
+   texel position could make a texture look stretched or offset.
+2. Frosthound upscale at normal scene (low to medium risk): Set Resolution
+   to the 1080p Series S profile and turn on "Frosthound upscale at normal
+   scene (experimental)" in Performance. Keep the other Run H settings.
+   The scene stays at 1280x720; Frosthound's simple pass replaces the game's
+   upscaler. Edges may shimmer more and the performance gain is unknown.
+3. Smaller scene (medium risk): In Graphics, set Resolution to the 1080p
+   Series S profile. In Performance, set "Smaller scene (experimental)" to
+   "From 960x540 (Frosthound upscale, try first)". Leave the normal-scene
+   toggle off and keep the other Run H settings. Only if the picture trembles
+   by a pixel, try "Shift -1" or "Shift 0" in "Upscale tremble fix
+   (unverified)"; the direction hasn't been verified.
+4. Smaller scene fallbacks (high risk): If the prior setup gives no picture
+   or breaks, repeat with "From 1920x1080 (experimental)". If that also fails,
+   try "From 1280x720 (experimental)". Repeat the same resolution and other
+   settings from step 3, with the tremble fix off. The game's upscaler may
+   refuse the smaller scene.
+
+Other diagnostic runs: Repeat Run H's settings and route for a few minutes
+with one of the changes below. Send each log and restore the setting.
+  Submission order: "Placed order and reads on the card (experimental)".
   Texture recheck: "On (diagnostic)".
   Write-combine back copies: "Allowed (diagnostic)".
   Texture block compaction: "On (experimental)".
+Card-buffer comparison: Only if Run H's log still shows the card over budget,
+repeat Run H with VICTORY_CARD_BUFFERS_MB=384 on its own line in Advanced >
+Further switches. Send the log and remove that line afterward.
+Copy-joining comparison: Only if the card timing run shows Frosthound's own
+copies are expensive, repeat the card timing run with VICTORY_CARD_STEPS_JOIN=16384
+on its own line in Advanced > Further switches (the default is 4096).
+Send the log and remove that line afterward.
 Run I: Only if FPS or the picture is worse in Run H, repeat it with Game
 memory layout set to "Per page, no budget rules (experimental)". Keep the
 other settings, save, and route the same. Report FPS and send the log.
-
-DLSS run: Download streamline-sdk-v2.14.16.zip from
-https://github.com/NVIDIA-RTX/Streamline/releases and unpack it. On Home,
-pick the unpacked folder in the Streamline folder row. On Graphics, set DLSS
-to "Performance (scene at 50%)". Use the same route and other settings as
-Run H. DLSS on the Series S profile is untested. DLSS Frame Generation is not
-available on an RTX 3050.
 
 Where things are
 ----------------

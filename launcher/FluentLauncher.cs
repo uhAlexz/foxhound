@@ -277,7 +277,7 @@ namespace Foxhound
             else if (page == "Performance")
             {
                 Intro(rows, "Tune memory budgets, worker threads, and GPU submission.", "Memory and textures");
-                AddChoices(rows, "vram", "textures", "ownership", "windowgrid", "memlayout", "readtrack", "cardtimes", "texturerecheck", "wcback", "poolcompact", "cardpriority", "brake", "replaced", "commitcap");
+                AddChoices(rows, "texturemaxside", "ownupscale", "smallscene", "upscalejitter", "vram", "textures", "ownership", "windowgrid", "memlayout", "readtrack", "cardtimes", "texturerecheck", "wcback", "poolcompact", "cardpriority", "brake", "replaced", "commitcap");
                 Group(rows, "Processor and GPU");
                 AddChoices(rows, "cpu", "copythreads", "uploads", "copyback", "submitorder", "listpriority", "refreshfilter", "viewshards", "pipereuse", "priority");
             }
@@ -361,6 +361,10 @@ namespace Foxhound
             { "texturerecheck", "Keep checking visible textures the game may repaint." },
             { "wcback", "Allow writes from large write-combined copies to go back to game memory." },
             { "poolcompact", "Free sparsely used texture blocks when the card is over budget." },
+            { "smallscene", "Render a 960x540 scene and upscale it on the 1080p Series S profile." },
+            { "upscalejitter", "Try only for one-pixel tremble with Frosthound upscale. The shift direction is unverified." },
+            { "texturemaxside", "Keep eligible compressed textures on the card from the mip level at or below the chosen side length, in texels." },
+            { "ownupscale", "Use Frosthound's simple upscale pass at 1280x720 on the Series S profile. Edges may shimmer more." },
             { "cardpriority", "Set the residency priority of buffers in graphics memory." },
             { "brake", "Delay new allocations when system memory is low." },
             { "replaced", "Choose when to release replaced texture copies." },
