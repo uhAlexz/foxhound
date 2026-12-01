@@ -189,8 +189,15 @@ pub fn upscale(up: &Upscale) -> bool {
         let Some(copy) = crate::resource::host_copy(resource) else {
             return left("the colour or the output has no host copy");
         };
-        if !formats.contains(&format_of(resource, &copy.texture).0) {
+        let (format, desc) = format_of(resource, &copy.texture);
+        if !formats.contains(&format) {
             return left("the colour's or the output's format is not one the pass reads or writes");
+        }
+        let unordered = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS != D3D12_RESOURCE_FLAG_NONE;
+        let read = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE == D3D12_RESOURCE_FLAG_NONE;
+        let ok = if resource == output { unordered } else { read };
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count > 1 || !ok {
+            return left("the colour or the output is not a plain 2D texture a shader reads or writes");
         }
     }
     if pass().is_none() {
