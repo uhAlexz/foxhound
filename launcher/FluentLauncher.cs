@@ -121,6 +121,7 @@ namespace Foxhound
             footer.Children.Add(status);
             Button launchButton = ActionButton("Launch game", true, launch);
             launchButton.IsDefault = true;
+            extra.IsKeyboardFocusWithinChanged += delegate { launchButton.IsDefault = !extra.IsKeyboardFocusWithin; };
             launchButton.Margin = new Thickness(0, 0, 8, 0);
             Place(footer, launchButton, 0, 1);
             Place(footer, ActionButton("Close", false, close), 0, 2);

@@ -162,6 +162,23 @@ large. Afterward, send 6b82bc7d22016cb5.compute.cdxil from that folder if
 present, and remove the line from Further switches. If a model is invisible,
 note where you were and roughly how far into the run it happened.
 
+Engine 73 notes:
+  Texture read tracking now uses a separate shader translation cache from
+  runs with tracking off. The first run with tracking on translates shaders
+  again; the Off default is unchanged.
+  The memory line now breaks down live PC memory shared with the card by
+  what made the buffers. No setting is needed.
+  For comparisons, add one switch per line in Advanced > Further switches:
+    VICTORY_AMBIENT_SPECULAR=1,0,1.5
+      Try this to cap estimated reflections if floors or glass glare white.
+    VICTORY_OWN_UPSCALE=2
+      Try this to cap isolated bright texels in Frosthound's upscale.
+    VICTORY_OWN_UPSCALE=3
+      Try this to blend the preceding frame using the game's motion vectors.
+  Test these as separate changes and remove the line afterward. The normal
+  Frosthound upscale toggle still sets 1. Press Enter in Further switches
+  to start another line, or paste multiple NAME=value lines at once.
+
 Where things are
 ----------------
 Settings   %LOCALAPPDATA%\foxhound\launcher.ini
