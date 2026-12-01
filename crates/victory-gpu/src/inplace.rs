@@ -135,6 +135,12 @@ pub(crate) fn place_part(device: &ID3D12Device, start: u64, len: u64) -> Result<
 /// buffers or a title buffer, if [`level`] asks for it and the memory can
 /// be opened; `None` leaves the caller to make a copy, as before.
 pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
+    if window
+        && runs_in_place()
+        && let Some(placed) = place_run(start, len)
+    {
+        return Some(placed);
+    }
     if level() < if window { 1 } else { 2 } {
         return None;
     }
@@ -165,6 +171,122 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
             }
             None
         }
+    }
+}
+
+/// With [`crate::shadow::per_page`] (unless `VICTORY_PER_PAGE_IN_PLACE=0`):
+/// a window outside buffers whose memory is one run of a section of the
+/// page pool that was made committed is not copied: the section is opened
+/// as a heap, once, and the window is a buffer placed in it at the run's
+/// offset ([`place_run`]). Neel's probe (RTX 3050): such a heap reads and
+/// writes right whatever the title's views do, locks nothing, and counts
+/// against the PC's memory shared with the card as a copy would.
+///
+/// The buffer shows the section's pages, not the address: when the title
+/// maps something else there the window is let go ([`remapped`]).
+fn runs_in_place() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::shadow::per_page() && std::env::var_os("VICTORY_PER_PAGE_IN_PLACE").is_none_or(|v| v != "0"))
+}
+
+/// Windows placed on a section: made, refused by the host, let go because
+/// the title mapped their memory anew; and those alive, start to end.
+static RUNS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static RUN_WINDOWS: std::sync::Mutex<BTreeMap<u64, u64>> = std::sync::Mutex::new(BTreeMap::new());
+/// The heaps opened on sections, by handle.
+static SECTION_HEAPS: std::sync::Mutex<Vec<(usize, ID3D12Heap)>> = std::sync::Mutex::new(Vec::new());
+/// Ranges the title mapped anew or unmapped that a window of
+/// [`RUN_WINDOWS`] lies in, until [`let_go_remapped`] takes them.
+static REMAPPED: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+static REMAPPED_SOME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The section offset and bytes of the 64 KiB pages that hold a range of
+/// `len` bytes whose first byte is `offset` into a section and `within`
+/// into its page.
+fn run_pages(offset: u64, within: u64, len: u64) -> Option<(u64, u64)> {
+    let from = offset.checked_sub(within)?;
+    (from.is_multiple_of(K64 as u64)).then(|| (from, (within + len.max(1)).next_multiple_of(K64 as u64)))
+}
+
+fn place_run(start: u64, len: u64) -> Option<Placed> {
+    let Cover::Run(section, offset) = cover(start as usize, len as usize) else {
+        return None;
+    };
+    if !views().sections.iter().any(|s| s.0 == section && s.2) {
+        return None;
+    }
+    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
+        STATS[6].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    let bias = start & (K64 as u64 - 1);
+    let (from, bytes) = run_pages(offset, bias, len)?;
+    let host = crate::host::host()?;
+    let made = (|| {
+        let heap = {
+            let mut heaps = SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+            match heaps.iter().find(|h| h.0 == section) {
+                Some(found) => found.1.clone(),
+                None => {
+                    let heap = open(&host.device, From::Section(section))?;
+                    heaps.push((section, heap.clone()));
+                    heap
+                }
+            }
+        };
+        let buffer = place(&host.device, &heap, from, bytes)?;
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() } + bias;
+        Ok::<Placed, windows::core::Error>(Placed { buffer, heap, gpu, bias })
+    })();
+    match made {
+        Ok(placed) => {
+            counted(true, len);
+            RUNS[0].fetch_add(1, Ordering::Relaxed);
+            RUN_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).insert(start, start + len);
+            Some(placed)
+        }
+        Err(e) => {
+            if RUNS[1].fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::warn!(start = format_args!("{start:#x}"), len, error = %e, "per page: a run of the page pool not opened in place: a copy instead");
+            }
+            None
+        }
+    }
+}
+
+/// The title mapped `[at, at + len)` anew, or is unmapping it: a window
+/// placed on a section there shows what the address showed before. Only
+/// noted here (the runtime's mapping calls hold its locks);
+/// [`let_go_remapped`] lets the windows go before the next is asked for.
+pub(crate) fn remapped(at: usize, len: usize) {
+    if RUNS[0].load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let (at, end) = (at as u64, at.saturating_add(len) as u64);
+    let touched = {
+        let windows = RUN_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        // (A window is 4 MiB at most.)
+        windows.range(at.saturating_sub(4 << 20)..end).any(|(_, &to)| to > at)
+    };
+    if touched {
+        REMAPPED.lock().unwrap_or_else(|e| e.into_inner()).push((at, end));
+        REMAPPED_SOME.store(true, Ordering::Release);
+    }
+}
+
+/// Lets go the windows [`remapped`] noted. Called where a window is asked
+/// for, before any lock of the windows' is taken.
+pub(crate) fn let_go_remapped() {
+    if !REMAPPED_SOME.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let ranges = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
+    for (at, end) in ranges {
+        RUN_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&from, &mut to| to <= at || from >= end);
+        let gone = crate::shadow::in_place_let_go(at, end - at);
+        RUNS[2].fetch_add(gone, Ordering::Relaxed);
+        STATS[7].fetch_add(gone, Ordering::Relaxed);
     }
 }
 
@@ -323,6 +445,7 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
 /// The runtime lets go of a section, and of its handle: no view the title
 /// sees is of it any more, and [`beside`]'s view goes.
 pub fn title_memory_section_gone(section: usize) {
+    SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.0 != section);
     let whole = {
         let mut v = views_mut();
         let at = v.whole.iter().position(|w| w.0 == section);
@@ -1396,6 +1519,17 @@ pub(crate) fn tick() {
             for line in census_of_windows(&spans, &crate::shadow::window_asks()) {
                 tracing::info!("in place {line}");
             }
+            if runs_in_place() {
+                tracing::info!(
+                    "per page: windows placed on the page pool's committed pieces: {} made, {} refused by the host, {} let go for a new mapping; {} sections opened; in place now {} windows, {} MB",
+                    RUNS[0].load(Ordering::Relaxed),
+                    RUNS[1].load(Ordering::Relaxed),
+                    RUNS[2].load(Ordering::Relaxed),
+                    SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner()).len(),
+                    STATS[0].load(Ordering::Relaxed),
+                    STATS[1].load(Ordering::Relaxed) >> 20
+                );
+            }
             if which == 0 && probe_level() >= 2 {
                 for line in real_part(&spans) {
                     tracing::info!("in place probe: {line}");
@@ -1607,6 +1741,18 @@ unsafe fn tile_probe_one(rig: &mut Rig, name: &str, properties: D3D12_HEAP_PROPE
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A run's pages in its section: from the page its first byte is in.
+    #[test]
+    fn a_run_is_placed_on_its_pages_of_the_section() {
+        let k = K64 as u64;
+        assert_eq!(run_pages(5 * k, 0, 1), Some((5 * k, k)));
+        assert_eq!(run_pages(5 * k + 0x100, 0x100, k), Some((5 * k, 2 * k)));
+        assert_eq!(run_pages(5 * k + 0x100, 0x100, k - 0x100), Some((5 * k, k)));
+        // An offset that is not its page's: not placed.
+        assert_eq!(run_pages(0x80, 0x100, k), None);
+        assert_eq!(run_pages(5 * k + 0x80, 0x100, k), None);
+    }
 
     /// Views as the runtime tells them: a range inside one view, or over
     /// views that continue each other in one section, is one run; over
