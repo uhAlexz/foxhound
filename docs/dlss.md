@@ -65,6 +65,7 @@ later), hardware-accelerated GPU scheduling on (frame generation needs it).
 | `VICTORY_DLSS_REACTIVE` | `0` | on | `0`: the title's reactive mask is not given to DLSS |
 | `VICTORY_FSR_PATH` | `1` | off | the title's FidelityFX path at `VICTORY_DLSS_MODE`'s scale with its own FidelityFX (no Streamline): the comparison for DLSS |
 | `VICTORY_FSR_SMALL_SCENE` | `1`, `2`, `3` | off | with `VICTORY_FSR_PATH=1` at an output of 1920x1080 and a scene under 1280x720: the title's upscaler is made at the shipping sizes (1: 1280x720 in; 2: 1920x1080 in; 3: as 1, and the upscaling is Foxhound's own linear pass, `victory_gpu::ownscale`) and its own dispatch upscales the smaller scene. Not run |
+| `VICTORY_OWN_UPSCALE` | `1` | off | Not run. Foxhound's own linear pass (`victory_gpu::ownscale`) in place of every upscaling of the title's FidelityFX, at any scene size, without DLSS; `VICTORY_OWN_UPSCALE_JITTER` (`1`, `-1`, `0`) is how the frame's jitter is counted. |
 | `VICTORY_FRAMEGEN_HUDLESS` | `0` | on (with `VICTORY_FRAMEGEN=1`) | `0`: no colour without the interface is copied or tagged on Series X (generated frames then warp the interface) |
 | `VICTORY_STREAMLINE_PRESENT` | `1` | off | DLSS without frame generation: our swap chain is Streamline's proxy of it, so Streamline sees the presents (no "presentCommon() was not observed") |
 

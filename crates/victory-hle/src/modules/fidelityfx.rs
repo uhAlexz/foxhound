@@ -134,7 +134,8 @@ macro_rules! once {
 }
 
 /// Binds the title's imports of [`LOADER_DLL`] to the functions here when
-/// DLSS, frame generation or the history reset is on, keeping what `inner`
+/// DLSS, frame generation, the history reset, [`small_scene`] or
+/// [`own_upscale`] is on, keeping what `inner`
 /// binds them to (the title's own DLL) for them to call; otherwise binds as
 /// `inner` does.
 pub struct Interpose<'a> {
@@ -144,7 +145,7 @@ pub struct Interpose<'a> {
 impl ImportResolver for Interpose<'_> {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
         let found = self.inner.resolve(dll, symbol);
-        if !dll.eq_ignore_ascii_case(LOADER_DLL) || !(streamline::serving() || fsr_reset()) {
+        if !dll.eq_ignore_ascii_case(LOADER_DLL) || !(streamline::serving() || fsr_reset() || small_scene() != 0 || own_upscale()) {
             return found;
         }
         match (&found, symbol) {
@@ -213,7 +214,20 @@ fn small_scene() -> u8 {
     *ON.get_or_init(|| match std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() {
         Ok("1") => 1,
         Ok("2") => 2,
+        // As 1, with our own upscaling ([`own_upscale`]).
+        Ok("3") => 1,
         _ => 0,
+    })
+}
+
+/// `VICTORY_OWN_UPSCALE=1`, or `VICTORY_FSR_SMALL_SCENE=3` (off by
+/// default, not run): the title's upscalings are our own pass's
+/// (`victory_gpu::ownscale`: a linear filter, nothing over time) at any
+/// scene size, the title's own only where that cannot run. Without DLSS.
+fn own_upscale() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("VICTORY_OWN_UPSCALE").as_deref() == Ok("1") || std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() == Ok("3")
     })
 }
 
@@ -292,7 +306,7 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
     // SAFETY: the context was made.
     let handle = unsafe { *context } as usize;
     let created =
-        Created { flags: asked.flags, max_render: asked.max_render, max_output: asked.max_output, clamped, ours: small && small_scene() == 3 };
+        Created { flags: asked.flags, max_render: asked.max_render, max_output: asked.max_output, clamped, ours: !streamline::upscaling() && own_upscale() };
     tracing::info!(
         context = format_args!("{handle:#x}"),
         flags = format_args!("{:#x}", created.flags),

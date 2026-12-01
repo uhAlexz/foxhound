@@ -1,6 +1,6 @@
 //! An upscaling of our own in place of the title's FidelityFX one, for a
 //! scene smaller than the title's shipping FSR4 takes
-//! (`VICTORY_FSR_SMALL_SCENE=3`, with `VICTORY_FSR_PATH=1`; off by default,
+//! (`VICTORY_OWN_UPSCALE=1`, or `VICTORY_FSR_SMALL_SCENE=3` with `VICTORY_FSR_PATH=1`; off by default,
 //! not run): one compute pass at the place of the title's dispatch
 //! (`crate::list::external`, as DLSS has it) reads the colour's render
 //! rectangle with a linear filter, at the place the frame's jitter moved it
@@ -311,7 +311,7 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
             output_format = to_format,
             jitter = ?camera.jitter,
             jitter_counted = jitter_sign(),
-            "our own upscaling recorded in place of the title's FidelityFX (VICTORY_FSR_SMALL_SCENE=3): a linear filter, nothing \
+            "our own upscaling recorded in place of the title's FidelityFX (VICTORY_OWN_UPSCALE=1 or VICTORY_FSR_SMALL_SCENE=3): a linear filter, nothing \
              over time"
         );
     }
