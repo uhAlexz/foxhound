@@ -82,6 +82,56 @@ fn cpu_since_last() -> Cpu {
     }
 }
 
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// `(class, out, length, length needed out)`: an NTSTATUS.
+    fn NtQuerySystemInformation(class: u32, out: *mut std::ffi::c_void, len: u32, needed: *mut u32) -> i32;
+}
+
+/// Of the whole PC since the last memory line: the pages read back from
+/// disk for page faults (hard faults; 4 KiB each), the reads that took,
+/// and the seconds between. `None` where Windows does not say, or says it
+/// in another layout than the one known (the performance record, class 2,
+/// is not a documented one): its count of free pages must be within a
+/// quarter of `free`, the free RAM in bytes `GlobalMemoryStatusEx` gave.
+///
+/// A PC with its RAM full reads pages back from the page file while the
+/// title runs: each such read holds a thread for milliseconds, and the
+/// frame line's times do not say so (run G: 0.5 to 1.7 GB of 16 free,
+/// 20 GB private, 6.4 of them in RAM).
+fn paged_in(free: u64) -> Option<[u64; 3]> {
+    static LAST: std::sync::Mutex<Option<(u32, u32, std::time::Instant)>> = std::sync::Mutex::new(None);
+    // Larger than the record on any Windows (344 bytes on 10 and 11).
+    let mut record = [0u32; 256];
+    let mut needed = 0u32;
+    // SAFETY: a buffer of the length given; the kernel writes plain numbers.
+    let status = unsafe { NtQuerySystemInformation(2, record.as_mut_ptr().cast(), size_of_val(&record) as u32, &mut needed) };
+    if status < 0 {
+        return None;
+    }
+    let (free_pages, read, reads) = performance_fields(&record);
+    if !plausible(free_pages, free) {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    let before = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace((read, reads, now));
+    let (read_before, reads_before, then) = before?;
+    Some([u64::from(read.wrapping_sub(read_before)), u64::from(reads.wrapping_sub(reads_before)), now.duration_since(then).as_secs().max(1)])
+}
+
+/// The performance record's free pages, pages read for faults and the
+/// reads of them: after four 64-bit counts and three 32-bit ones, the
+/// dwords 11, 20 and 21.
+fn performance_fields(record: &[u32]) -> (u32, u32, u32) {
+    (record[11], record[20], record[21])
+}
+
+/// Whether `free_pages` of 4 KiB is within a quarter of `free` bytes (or
+/// 64 MiB, for a PC with next to none free).
+fn plausible(free_pages: u32, free: u64) -> bool {
+    (u64::from(free_pages) << 12).abs_diff(free) <= (free / 4).max(64 * MIB)
+}
+
 /// Written for a PC that runs out (a 16 GB one): every 5 s under
 /// [`tight_host_ram`] or pressure, at an allocation Windows refuses and at
 /// a host GPU failure, so the log's end names what ran out.
@@ -97,6 +147,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
     }
     let Some(status) = memory_status() else { return };
     let cpu = cpu_since_last();
+    let paged = paged_in(status.ullAvailPhys);
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: the API fills a correctly sized structure of plain numbers.
@@ -116,6 +167,9 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         address_free_gib = status.ullAvailVirtual >> 30,
         process_private_mib = own.PrivateUsage as u64 >> 20,
         process_in_ram_mib = own.WorkingSetSize as u64 >> 20,
+        pc_paged_in_mib_per_s = paged.map(|[pages, _, s]| (pages << 12 >> 20) / s),
+        pc_page_reads_per_s = paged.map(|[_, reads, s]| reads / s),
+        process_page_faults = own.PageFaultCount,
         card_budget_mib = card[0] >> 20,
         card_used_mib = card[1] >> 20,
         shared_budget_mib = shared[0] >> 20,
@@ -525,6 +579,16 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_performance_record_is_read_where_its_fields_are() {
+        let mut record = [0u32; 32];
+        (record[11], record[20], record[21]) = (250_000, 7, 3);
+        assert_eq!(performance_fields(&record), (250_000, 7, 3));
+        assert!(plausible(250_000, 1000 * MIB));
+        assert!(!plausible(250_000, 3000 * MIB));
+        assert!(plausible(0, 40 * MIB));
+    }
 
     #[test]
     fn bake_and_lookahead_leave_room_for_live_game_allocations() {
