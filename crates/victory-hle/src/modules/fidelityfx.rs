@@ -196,6 +196,30 @@ fn shipping_sizes(render: [u32; 2], output: [u32; 2]) -> Option<([u32; 2], [u32;
     ((render, output) != (SHIPPING_MAX_RENDER, SHIPPING_MAX_OUTPUT)).then_some((SHIPPING_MAX_RENDER, SHIPPING_MAX_OUTPUT))
 }
 
+/// `VICTORY_FSR_SMALL_SCENE=1` (off by default; with `VICTORY_FSR_PATH=1`
+/// and a `VICTORY_DLSS_MODE` under quality, no DLSS): the title's own
+/// upscaler is made at the shipping sizes though the title asks for a
+/// smaller scene, and upscales that. An experiment: the shipping FSR4's
+/// tables are for 1280x720 in, and whether its dispatch takes a smaller
+/// render size in such a context is not known (not run). Without the
+/// switch such a context is not made and the title fails at its first
+/// upscaling.
+fn small_scene() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() == Ok("1"))
+}
+
+/// Whether a context asked at `render` and `output` is one for the
+/// shipping output and a scene smaller than the shipping one.
+fn fits_shipping(render: [u32; 2], output: [u32; 2]) -> bool {
+    output == SHIPPING_MAX_OUTPUT
+        && render != SHIPPING_MAX_RENDER
+        && render[0] <= SHIPPING_MAX_RENDER[0]
+        && render[1] <= SHIPPING_MAX_RENDER[1]
+        && render[0] > 0
+        && render[1] > 0
+}
+
 extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, memory: *const c_void) -> u32 {
     let Some(create) = original(0) else { return PARAMETER };
     // SAFETY: the title's own function, with its arguments.
@@ -212,6 +236,11 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
     // shipping tables accept, and DLSS gets the sizes the title asked for.
     let shipping = streamline::upscaling().then(|| shipping_sizes(asked.max_render, asked.max_output)).flatten();
     let clamped = shipping.is_some();
+    // Without DLSS, a scene smaller than the shipping one (`small_scene`):
+    // the context is made at the shipping sizes and the title's own
+    // upscaling runs on it, at the smaller render size its dispatch says.
+    let small = !clamped && small_scene() && fits_shipping(asked.max_render, asked.max_output);
+    let shipping = if small { Some((SHIPPING_MAX_RENDER, SHIPPING_MAX_OUTPUT)) } else { shipping };
     let code = if let Some((render, output)) = shipping {
         let mut fitted = asked;
         fitted.max_render = render;
@@ -227,7 +256,9 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
             made_render = ?fitted.max_render,
             made_output = ?fitted.max_output,
             code,
-            "FidelityFX: the title's upscaler made at a size its shipping FSR4 accepts; DLSS upscales to the size asked"
+            small,
+            "FidelityFX: the title's upscaler made at a size its shipping FSR4 accepts; DLSS upscales to the size asked, or with \
+             VICTORY_FSR_SMALL_SCENE=1 (small) the title's own from the smaller scene"
         );
         code
     } else {
@@ -500,6 +531,16 @@ mod tests {
 
     /// A context at other sizes than the shipping FSR4's is made at those
     /// (1280x720 in, 1920x1080 out); one at them is left as it is.
+    #[test]
+    fn a_smaller_scene_fits_the_shipping_context() {
+        assert!(fits_shipping([960, 540], [1920, 1080]));
+        assert!(fits_shipping([640, 360], [1920, 1080]));
+        assert!(!fits_shipping([1280, 720], [1920, 1080]));
+        assert!(!fits_shipping([1920, 1080], [1920, 1080]));
+        assert!(!fits_shipping([960, 540], [2560, 1440]));
+        assert!(!fits_shipping([0, 0], [1920, 1080]));
+    }
+
     #[test]
     fn contexts_are_made_at_the_shipping_sizes() {
         let shipping = Some(([1280, 720], [1920, 1080]));
