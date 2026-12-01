@@ -162,7 +162,7 @@ large. Afterward, send 6b82bc7d22016cb5.compute.cdxil from that folder if
 present, and remove the line from Further switches. If a model is invisible,
 note where you were and roughly how far into the run it happened.
 
-Engine 73 notes:
+Engine 74 notes:
   Texture read tracking now uses a separate shader translation cache from
   runs with tracking off. The first run with tracking on translates shaders
   again; the Off default is unchanged.
@@ -175,6 +175,10 @@ Engine 73 notes:
       Try this to cap isolated bright texels in Frosthound's upscale.
     VICTORY_OWN_UPSCALE=3
       Try this to blend the preceding frame using the game's motion vectors.
+    VICTORY_WAVE_PHASES=1
+      On a 32-lane card, try this in a separate run to translate supported
+      64-lane compute shaders that share group memory in phases. It is off
+      by default and uses a separate translation cache. Send the log.
   Test these as separate changes and remove the line afterward. The normal
   Frosthound upscale toggle still sets 1. Press Enter in Further switches
   to start another line, or paste multiple NAME=value lines at once.
