@@ -206,6 +206,20 @@ fn recheck_soon() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RECHECK_SOON").is_none_or(|v| v != "0"))
 }
 
+/// Whether a texture picked by index, uploaded whole, is looked at again
+/// every 400 frames for as long as its slot shows it, after the five looks
+/// of [`RECHECK_FRAMES`] (`VICTORY_HEAP_RECHECK_ON=1`; off by default: the
+/// looks end 576 frames after the upload). A texture the title paints later
+/// than that through another view of its pages, with no descriptor write
+/// and nothing from the runtime, kept what it held (run G, 2026-12-01: a
+/// blank minimap and black panels; whether these are such textures is not
+/// known). Cost: every such slot stays in the queue, and a look reads
+/// 48 KiB: with 13,000 of them some 33 looks a frame. Not measured.
+fn recheck_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_HEAP_RECHECK_ON"))
+}
+
 /// Frames ahead the pass before a bake takes slots from that are due only
 /// then ([`bake_exact`]): those of notices (1 and 2), and the first looks
 /// again ([`RECHECK_FRAMES`]), these at the frame's first bake alone (a
@@ -3468,6 +3482,7 @@ impl State {
                     outcome(slot_outcome::UNCHANGED);
                     tells.tell(index, write, match RECHECK_FRAMES.get(usize::from(looks) + 1) {
                         Some(wait) => Told::Recheck(frame + wait, (at, len), print, looks + 1, uploaded),
+                        None if recheck_on() => Told::Recheck(frame + RECHECK_FRAMES[4], (at, len), print, looks, uploaded),
                         None => Told::Done(None),
                     });
                     continue;
