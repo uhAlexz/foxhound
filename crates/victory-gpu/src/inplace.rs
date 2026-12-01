@@ -59,7 +59,8 @@ const MEM_WRITE_WATCH: u32 = 0x20_0000;
 /// first census.
 pub(crate) fn probe_level() -> u8 {
     static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *LEVEL.get_or_init(|| std::env::var("VICTORY_INPLACE_PROBE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+    // (Per page, the census is wanted with the run: 1 unless set.)
+    *LEVEL.get_or_init(|| std::env::var("VICTORY_INPLACE_PROBE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(crate::shadow::per_page() as u8))
 }
 
 /// `VICTORY_INPLACE`: 0 (unset) off. 1: a window of title memory outside
@@ -1221,6 +1222,28 @@ fn committed_bytes(at: usize, len: usize) -> u64 {
         from = reach;
     }
     bytes
+}
+
+/// How far from `at` on (below `end`) memory is committed without a gap:
+/// the first address that is not, or `end`.
+pub(crate) fn committed_reach(at: usize, end: usize) -> usize {
+    let mut from = at;
+    while from < end {
+        // SAFETY: plain data filled in by the query.
+        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out pointer of the right size.
+        if unsafe { mem::VirtualQuery(from as *const c_void, &mut info, size_of_val(&info)) } == 0
+            || info.State != mem::MEM_COMMIT
+        {
+            break;
+        }
+        let reach = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+        if reach <= from {
+            break;
+        }
+        from = reach;
+    }
+    from.min(end)
 }
 
 /// The census lines for the windows outside buffers alone: how much of

@@ -6024,8 +6024,79 @@ fn window() -> u64 {
 fn grid(kb: Option<u64>) -> u64 {
     match kb {
         Some(kb) if kb.is_power_of_two() && (64..=4096).contains(&kb) => kb << 10,
+        // Per page: the title's page, which is the least a window can be.
+        None if per_page() => 64 << 10,
         _ => WINDOW,
     }
+}
+
+/// `VICTORY_PER_PAGE=1` (off by default): windows of title memory outside
+/// buffers are cut by the title's own 64 KiB pages instead of 4 MiB cells.
+/// An ask with a length makes the window of its own pages (the grid is
+/// 64 KiB unless `VICTORY_WINDOW_KB` says another); an ask without one (a
+/// root view) makes a tail that ends at the first page the title has not
+/// committed or mapped, instead of at its cell's end ([`run_tail`]).
+///
+/// In Neel's run C (Frosthound, 16 GB, RTX 3050) the windows held 4.8 GB
+/// for 2.7 GB asked: 1,820 MB of them lay over cells of the page pool with
+/// unmapped pages and 992 MB over private memory not committed whole, the
+/// PC's memory shared with the card went past its budget and the run ended.
+///
+/// A window a descriptor slot shows is still named by its ask alone (the
+/// slot and the pass that brings it up to date find the same one whatever
+/// the title maps meanwhile); only a root view's, which each draw binds and
+/// brings up to date itself, follows what is mapped.
+pub(crate) fn per_page() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PER_PAGE").is_some_and(|v| v == "1"))
+}
+
+/// Where the committed memory from `page` on ends, below `cell_end`: asked
+/// of Windows once a frame for each page (a root view is asked for by
+/// every draw that binds it).
+fn committed_to(page: u64, cell_end: u64) -> u64 {
+    type Reaches = (u64, BTreeMap<u64, u64>);
+    static REACH: Mutex<Reaches> = Mutex::new((0, BTreeMap::new()));
+    let frame = crate::frame::current();
+    let mut reach = REACH.lock().unwrap_or_else(|e| e.into_inner());
+    if reach.0 != frame {
+        reach.0 = frame;
+        reach.1.clear();
+    }
+    *reach
+        .1
+        .entry(page)
+        .or_insert_with(|| crate::inplace::committed_reach(page as usize, cell_end as usize) as u64)
+}
+
+/// The window (start, bytes) a root view's ask at `address` takes with
+/// [`per_page`], of `windows` (those that begin in its cell at or below
+/// it) or new: from the ask's step ([`TAIL_STEP`]), or from its page if
+/// the pages between are not all there, to `reach`, where the committed
+/// memory from the ask's page on ends (its page's end at least). One that
+/// is there and holds all of that is taken, the longest first.
+fn run_tail(
+    windows: impl Iterator<Item = (u64, u64)>,
+    address: u64,
+    reach: u64,
+    below: impl FnOnce(u64, u64) -> bool,
+) -> (u64, u64) {
+    const K64: u64 = 64 << 10;
+    let page = address & !(K64 - 1);
+    let reach = reach.max(page + K64);
+    if let Some(found) = windows
+        .filter(|&(start, bytes)| start <= address && start + bytes >= reach)
+        .min()
+    {
+        return found;
+    }
+    let step = address & !(TAIL_STEP - 1);
+    let start = if step == page || below(step, page) {
+        step
+    } else {
+        page
+    };
+    (start, reach - start)
 }
 
 /// The window (start, bytes) of title memory for an ask of `[address,
@@ -6053,7 +6124,7 @@ fn window_of(address: u64, end: u64, grid: u64) -> (u64, u64) {
 /// tail is that.
 fn tails() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_TAILS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| per_page() || std::env::var_os("VICTORY_WINDOW_TAILS").is_some_and(|v| v == "1"))
 }
 
 /// Tails begin on multiples of this. A longer tail is a new host buffer,
@@ -6230,7 +6301,12 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
     let (start, len) = if unsized_ask && tails() {
         let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
-        longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
+        if per_page() {
+            let reach = committed_to(address & !0xffff, cell + WINDOW);
+            run_tail(there, address, reach, |step, page| crate::inplace::committed_reach(step as usize, page as usize) as u64 == page)
+        } else {
+            longest_tail(there, address, end).unwrap_or_else(|| tail_of(address, end))
+        }
     } else if any && fine() && !unsized_ask {
         // The windows that begin in the ask's cell at or below the ask (one
         // that begins in a cell below and reaches this far is passed over:
@@ -6850,8 +6926,8 @@ mod write_combined_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
-        tail_of, window_of,
+        TAIL_STEP, WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail,
+        resolve_card_limits, run_tail, tail_of, window_of,
     };
 
     #[test]
@@ -6930,6 +7006,44 @@ mod window_tests {
             (0x24_0000, 0x4_0000),
         ];
         assert_eq!(cover(over.into_iter()), 0x18_0000);
+    }
+
+    /// Per page, a root view's window ends where the committed memory does,
+    /// begins on its step only if the pages below it are there, and one
+    /// that holds all of that is taken instead.
+    #[test]
+    fn a_root_views_window_ends_with_the_committed_memory() {
+        let k = 64u64 << 10;
+        let address = 0xd_1234_5678;
+        let page = address & !(k - 1);
+        let step = address & !(TAIL_STEP - 1);
+        // Three pages there from the ask's on; the pages below too.
+        assert_eq!(
+            run_tail([].into_iter(), address, page + 3 * k, |_, _| true),
+            (step, page + 3 * k - step)
+        );
+        // The pages below are not: from the ask's page.
+        assert_eq!(
+            run_tail([].into_iter(), address, page + 3 * k, |_, _| false),
+            (page, 3 * k)
+        );
+        // Nothing committed (asked too early): the ask's page all the same.
+        assert_eq!(
+            run_tail([].into_iter(), address, page, |_, _| false),
+            (page, k)
+        );
+        // A window there that holds the run is taken; a shorter one is not.
+        let there = [(page - k, 2 * k), (page - k, 6 * k), (page, 4 * k)];
+        assert_eq!(
+            run_tail(there.into_iter(), address, page + 3 * k, |_, _| false),
+            (page - k, 6 * k)
+        );
+        assert_eq!(
+            run_tail(there[..1].iter().copied(), address, page + 3 * k, |_, _| {
+                false
+            }),
+            (page, 3 * k)
+        );
     }
 
     /// A tail runs from the ask's page to the end of its 4 MiB cell, and an
