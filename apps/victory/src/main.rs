@@ -196,6 +196,11 @@ fn main() -> Result<()> {
     // Before anything uses Direct3D 12: the Agility SDK version it reads (agility.rs).
     #[cfg(windows)]
     agility::match_d3d12_core();
+    // The tile probe's own process (victory-gpu `inplace.rs`): before the log, which is the run's.
+    #[cfg(windows)]
+    if victory_hle::tile_probe_child() {
+        return Ok(());
+    }
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]

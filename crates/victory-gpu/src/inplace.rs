@@ -1373,6 +1373,9 @@ pub(crate) fn tick() {
                 tracing::info!("in place probe: {line}");
             }
             tracing::info!("in place probe: took {:.0} ms", took.elapsed().as_secs_f64() * 1000.0);
+            if crate::shadow::per_page() || std::env::var_os("VICTORY_TILE_PROBE").is_some_and(|v| v == "1") {
+                tile_probe_start();
+            }
             now
         }
         Err(started) => started,
@@ -1399,6 +1402,205 @@ pub(crate) fn tick() {
                 }
             }
         });
+    }
+}
+
+/// The tile probe's own process (`child` below starts as one).
+const TILE_CHILD: &str = "VICTORY_TILE_PROBE_CHILD";
+
+/// Whether a buffer without memory of its own (a reserved one) can be
+/// given 64 KiB tiles of a heap in the PC's memory, out of order: what a
+/// window over scattered pages of the title would be, with one copy of
+/// each page and none of the pages between. Log only; nothing is made
+/// this way yet.
+///
+/// Tile mappings into a heap opened on title memory are refused and
+/// remove the device (the notes at the top), and whether these are taken
+/// is not known for any card. So the mappings are made in a process of
+/// its own, with a device of its own: a removed device ends that process
+/// and not the title's run. Started once, with the in-place probe, when
+/// [`crate::shadow::per_page`] is on.
+fn tile_probe_start() {
+    std::thread::spawn(|| {
+        use std::os::windows::process::CommandExt;
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        // (0x0800_0000: no console window.)
+        let out = std::process::Command::new(exe).env(TILE_CHILD, "1").creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).output();
+        match out {
+            Ok(out) => {
+                for line in String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()) {
+                    tracing::info!("tile probe: {line}");
+                }
+                tracing::info!("tile probe: its process ended with {} (the title's device was not used)", out.status);
+            }
+            Err(e) => tracing::info!("tile probe: no process of its own: {e}"),
+        }
+    });
+}
+
+/// In the tile probe's process ([`tile_probe_start`]): probes, prints
+/// what it found and returns true; false in any other process.
+pub fn tile_probe_child() -> bool {
+    if !std::env::var_os(TILE_CHILD).is_some_and(|v| v == "1") {
+        return false;
+    }
+    use std::io::Write;
+    // (Each line at once: the process may end at any call.)
+    let say = |line: String| {
+        println!("{line}");
+        let _ = std::io::stdout().flush();
+    };
+    let mut device: Option<ID3D12Device> = None;
+    // SAFETY: plain creation; the adapter the title's device is on.
+    let made = unsafe {
+        match victory_shader::emit::host::hardware_adapter() {
+            Some((adapter, name, _)) => {
+                say(format!("on {name}"));
+                D3D12CreateDevice(&adapter, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0, &mut device)
+            }
+            None => D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0, &mut device),
+        }
+    };
+    let Some(device) = device else {
+        say(format!("no device: {}", hr(&made)));
+        return true;
+    };
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+    // SAFETY: a plain query that fills our structure.
+    let _ = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32) };
+    say(format!("tiled resources tier {}, heap tier {}", options.TiledResourcesTier.0, options.ResourceHeapTier.0));
+    let mut rig = match Rig::new(&device) {
+        Ok(rig) => rig,
+        Err(e) => {
+            say(format!("no queue: {e}"));
+            return true;
+        }
+    };
+    let custom = |page: D3D12_CPU_PAGE_PROPERTY| D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_CUSTOM,
+        CPUPageProperty: page,
+        MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+        ..Default::default()
+    };
+    // The card's own memory first (what tiles are known to work on), then
+    // the PC's: the kinds a window's copy could be.
+    let kinds = [
+        ("the card's memory (default heap)", D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() }),
+        ("the PC's memory (custom, write-back pages)", custom(D3D12_CPU_PAGE_PROPERTY_WRITE_BACK)),
+        ("the PC's memory (custom, write-combined pages)", custom(D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE)),
+    ];
+    let mut taken = Vec::new();
+    for (name, properties) in kinds {
+        // SAFETY: objects of this process's own device, made and dropped here.
+        let ok = unsafe { tile_probe_one(&mut rig, name, properties, &say) };
+        taken.push(format!("{name}: {ok}"));
+        // SAFETY: a plain query.
+        if let Err(e) = unsafe { device.GetDeviceRemovedReason() } {
+            say(format!("THE DEVICE IS REMOVED after {name}: {e}; nothing more is tried"));
+            break;
+        }
+    }
+    say(format!("VERDICT: a reserved buffer with scattered 64 KiB tiles reads and writes right on: {}", taken.join("; ")));
+    true
+}
+
+/// One kind of heap: 4 MiB of it, a reserved buffer of 64 tiles, eight of
+/// its tiles (every eighth) on eight of the heap's out of order; then the
+/// card writes them and reads them back, a tile without memory is read,
+/// and where the heap can be mapped a buffer placed in it says whether
+/// the CPU sees the tiles' bytes.
+unsafe fn tile_probe_one(rig: &mut Rig, name: &str, properties: D3D12_HEAP_PROPERTIES, say: &dyn Fn(String)) -> bool {
+    const TILES: u64 = 64;
+    const ON: [u32; 8] = [40, 3, 17, 9, 60, 1, 33, 22];
+    let size = TILES * K64 as u64;
+    let mut heap: Option<ID3D12Heap> = None;
+    let desc = D3D12_HEAP_DESC { SizeInBytes: size, Properties: properties, Alignment: K64 as u64, Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS };
+    // SAFETY (the whole function): plain creation on the rig's device, and
+    // calls on what was made; every array lives through its call.
+    unsafe {
+        let made = rig.device.CreateHeap(&desc, &mut heap);
+        say(format!("{name}: the heap: {}", hr(&made)));
+        let Some(heap) = heap else {
+            return false;
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        let made = rig.device.CreateReservedResource(&buffer_desc(size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_RESOURCE_STATE_COMMON, None, &mut buffer);
+        say(format!("{name}: a reserved buffer of {TILES} tiles (unordered access): {}", hr(&made)));
+        let Some(buffer) = buffer else {
+            return false;
+        };
+        let began = std::time::Instant::now();
+        for (i, on) in ON.iter().enumerate() {
+            let at = D3D12_TILED_RESOURCE_COORDINATE { X: i as u32 * 8, ..Default::default() };
+            let region = D3D12_TILE_REGION_SIZE { NumTiles: 1, ..Default::default() };
+            let (flag, count) = (D3D12_TILE_RANGE_FLAG_NONE, 1u32);
+            rig.queue.UpdateTileMappings(
+                &buffer,
+                1,
+                Some(&raw const at),
+                Some(&raw const region),
+                &heap,
+                1,
+                Some(&raw const flag),
+                Some(on),
+                Some(&raw const count),
+                D3D12_TILE_MAPPING_FLAG_NONE,
+            );
+        }
+        let ran = rig.run(|_| ());
+        say(format!("{name}: eight tiles mapped out of order: {} ({:.1} ms with the wait)", hr(&ran), began.elapsed().as_secs_f64() * 1000.0));
+        if ran.is_err() {
+            return false;
+        }
+        // The card writes each tile and reads it back.
+        let mut right = true;
+        for i in 0..ON.len() {
+            let bytes = vec![i as u8 + 1; K64];
+            let offset = i as u64 * 8 * K64 as u64;
+            let stored = rig.store(&buffer, offset, &bytes);
+            let got = rig.fetch(&buffer, offset, K64);
+            if stored.is_err() || !got.as_ref().is_ok_and(|got| *got == bytes) {
+                say(format!("{name}: tile {i}: written {}, read back {}", hr(&stored), if got.is_ok() { "other bytes".to_owned() } else { hr(&got) }));
+                right = false;
+                break;
+            }
+        }
+        say(format!("{name}: the card writes the eight tiles and reads the same back: {right}"));
+        if !right {
+            return false;
+        }
+        let none = rig.fetch(&buffer, K64 as u64, K64);
+        say(format!(
+            "{name}: a tile without memory read by a copy: {}",
+            match &none {
+                Ok(got) => format!("ok, zeros {}", got.iter().all(|&b| b == 0)),
+                Err(e) => format!("REFUSED {e}"),
+            }
+        ));
+        if properties.Type != D3D12_HEAP_TYPE_CUSTOM {
+            return rig.device.GetDeviceRemovedReason().is_ok();
+        }
+        // Whether the CPU reaches the tiles' bytes with no copy: a buffer
+        // placed over the heap's tile the first of the buffer's is on.
+        let mut over: Option<ID3D12Resource> = None;
+        let made = rig.device.CreatePlacedResource(&heap, ON[0] as u64 * K64 as u64, &buffer_desc(K64 as u64, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COMMON, None, &mut over);
+        say(format!("{name}: a buffer placed over one of those tiles of the heap: {}", hr(&made)));
+        if let Some(over) = over {
+            let mut data = std::ptr::null_mut();
+            let mapped = over.Map(0, None, Some(&mut data));
+            say(format!("{name}: that buffer mapped for the CPU: {}", hr(&mapped)));
+            if mapped.is_ok() && !data.is_null() {
+                let seen = std::slice::from_raw_parts(data.cast::<u8>(), K64).iter().all(|&b| b == 1);
+                fill(data.cast(), K64, 91);
+                let wrote = std::slice::from_raw_parts(data.cast::<u8>(), K64).to_vec();
+                let back = rig.fetch(&buffer, 0, K64).is_ok_and(|got| got == wrote);
+                over.Unmap(0, None);
+                say(format!("{name}: the CPU sees what the card wrote through the tile {seen}; the card reads through the tile what the CPU wrote {back}"));
+            }
+        }
+        rig.device.GetDeviceRemovedReason().is_ok()
     }
 }
 

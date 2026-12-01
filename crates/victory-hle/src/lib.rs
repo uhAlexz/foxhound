@@ -32,6 +32,9 @@ pub use victory_gpu::replay;
 
 #[cfg(windows)]
 pub use victory_gpu::pipeline::known as known_pipelines;
+/// The tile probe's own process (victory-gpu `inplace.rs`).
+#[cfg(windows)]
+pub use victory_gpu::tile_probe_child;
 
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;
