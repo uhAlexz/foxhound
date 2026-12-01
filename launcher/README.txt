@@ -183,6 +183,13 @@ Engine 74 notes:
   Frosthound upscale toggle still sets 1. Press Enter in Further switches
   to start another line, or paste multiple NAME=value lines at once.
 
+Engine 76 diagnostic: Listing worker timings
+  For a separate run to see where the listing workers spend their time,
+  add VICTORY_THIN_TIMES=1 in Advanced > Further switches. It needs
+  VICTORY_THIN=1, which the launcher enables by default. The log lists the
+  costliest kinds of calls per frame. Timing is off by default and adds
+  two clock readings per call when on. Send the log, then remove the line.
+
 Where things are
 ----------------
 Settings   %LOCALAPPDATA%\foxhound\launcher.ini
