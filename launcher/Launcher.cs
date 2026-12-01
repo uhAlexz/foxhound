@@ -1133,8 +1133,11 @@ namespace Foxhound
             this.store = store; this.card = card;
             options = Settings.Options(card);
             BackColor = Theme.Back;
-            Width = width;
             int y = 0, labelWidth = 130, tagWidth = 96;
+            foreach (Opt o in options)
+                labelWidth = Math.Max(labelWidth, (int)Math.Ceiling(TextRenderer.MeasureText(o.Label, Theme.Body).Width * 96f / Scaling.Dpi) + 6);
+            width += labelWidth - 130;
+            Width = width;
             foreach (Opt o in options)
             {
                 ComboBox c = new ComboBox();
@@ -1505,10 +1508,11 @@ namespace Foxhound
         }
     }
 
-    class MenuForm : ScaledForm
+    class MenuForm : Form
     {
         readonly OptionsPanel panel;
         readonly Label waiting;
+        readonly Size contentSize;
         public event Action Back, Restart, Quit;
         public event Action<Opt> Changed;
 
@@ -1520,7 +1524,6 @@ namespace Foxhound
             StartPosition = FormStartPosition.Manual;
             BackColor = Theme.Back;
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(680, 520);
             Padding = new Padding(1);
             Label head = Theme.Label("Settings", Theme.Head, Theme.Text);
             head.Location = new Point(28, 20);
@@ -1553,13 +1556,27 @@ namespace Foxhound
                 if (Ask("Quit the game?\n\nProgress since the title's last save is lost.") && Quit != null) Quit();
             };
             Controls.AddRange(new Control[] { head, note, panel, waiting, other, back, keys, restart, quit });
-            ClientSize = new Size(680, by + 34 + 26);
+            Size designSize = new Size(panel.Right + 28, by + 34 + 26);
+            float scale = Scaling.Dpi / 96f;
+            Scale(new SizeF(scale, scale));
+            contentSize = Size.Round(new SizeF(designSize.Width * scale, designSize.Height * scale));
+            AutoScroll = true;
+            AutoScrollMinSize = contentSize;
             KeyDown += delegate(object sender, KeyEventArgs e) { if ((e.KeyCode == Keys.Escape || e.KeyCode == Keys.F1) && Back != null) Back(); };
             Paint += delegate(object sender, PaintEventArgs e)
             {
                 using (Pen p = new Pen(Theme.Accent)) e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
             };
             Count();
+        }
+
+        public void FitTo(Rectangle area)
+        {
+            int width = Math.Min(area.Width, contentSize.Width +
+                (contentSize.Height > area.Height ? SystemInformation.VerticalScrollBarWidth : 0));
+            int height = Math.Min(area.Height, contentSize.Height +
+                (contentSize.Width > area.Width ? SystemInformation.HorizontalScrollBarHeight : 0));
+            Bounds = new Rectangle(area.Left + (area.Width - width) / 2, area.Top + (area.Height - height) / 2, width, height);
         }
 
         bool Ask(string text)
@@ -2149,15 +2166,10 @@ namespace Foxhound
                 menu.Quit += delegate { quitting = true; EndGame(); };
             }
             menu.Refill();
-            PlaceMenu();
+            Screen screen = window != IntPtr.Zero ? Screen.FromHandle(window) : Screen.FromControl(this);
+            menu.FitTo(screen.WorkingArea);
             menu.Show();
             menu.Activate();
-        }
-
-        void PlaceMenu()
-        {
-            Rectangle m = window != IntPtr.Zero ? Screen.FromHandle(window).Bounds : Screen.PrimaryScreen.Bounds;
-            menu.Location = new Point(m.Left + (m.Width - menu.Width) / 2, m.Top + (m.Height - menu.Height) / 2);
         }
 
         void CloseMenu()
