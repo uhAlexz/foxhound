@@ -483,6 +483,14 @@ pub(crate) fn texture_room() -> u64 {
         .saturating_sub(pool.resting_bytes)
 }
 
+/// For the memory line: the bytes of the texture blocks in the card's memory,
+/// free space included (with every host texture's bytes and the card's use
+/// they say what of the card is neither: Run G had 7,070 MB in use, 3,456 of
+/// it blocks, and nothing told of the rest).
+pub(crate) fn blocks_bytes() -> u64 {
+    lock(&TEXTURES).blocks() as u64 * texture_block()
+}
+
 /// For the frame-rate line: the texture blocks in the card's memory and what
 /// lies free in them ([`texture_block`], [`pack`]).
 pub(crate) fn log() {
