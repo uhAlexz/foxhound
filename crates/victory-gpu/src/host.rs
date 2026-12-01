@@ -917,6 +917,7 @@ fn card_clock_watch(clock: &'static CardClock) {
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time.
 fn card_clock_line(frames: f64, ms: f64) {
+    cardtime::line(frames);
     let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
@@ -4592,6 +4593,7 @@ fn late_line(frames: f64) {
 pub(crate) mod aside;
 pub(crate) mod awake;
 mod card_steps;
+mod cardtime;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
 #[cfg(feature = "diagnostics")]
@@ -6778,6 +6780,8 @@ impl Host {
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
+        // What each of `lists` is, for the card's times by kind ([`cardtime`]).
+        let mut kinds: Vec<u8> = Vec::new();
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
         // wait for the card and the copy-back have their own places on the
@@ -6850,8 +6854,10 @@ impl Host {
             let uploads = list.prelude_uploads(&mut batch);
             if let Some(prelude) = list.prelude(&uploads) {
                 lists.push(Some(prelude));
+                kinds.push(cardtime::PRELUDE);
             }
             lists.push(list.list.cast().ok());
+            kinds.push(cardtime::TITLE);
         }
         batch.fill();
         stage.next("submit: the last refreshes");
@@ -6908,7 +6914,9 @@ impl Host {
         }
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
+            kinds.push(cardtime::CHECK);
         }
+        cardtime::mark(self, &mut lists, &kinds, &mut firsts);
         split.part(4);
         if publish {
             // Its fence value now, under the lock: what is sent later, by

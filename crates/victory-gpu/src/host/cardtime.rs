@@ -1,0 +1,253 @@
+//! The card's own time per frame by what it ran, in any build
+//! (`VICTORY_CARD_TIMES=1`; off unless asked for).
+//!
+//! The frame line's "on the GPU" and the card's clock are waits and how
+//! long the queue held something: 100 ms and more of a frame outside on an
+//! RTX 3050 6 GB (run G, 2026-12-01) with nothing to say whether the
+//! title's lists, the preludes ahead of them (uploads, twins' copies) or
+//! the compare of copies in the card's memory took it. Per-command times
+//! exist only in diagnostics builds and send every list on its own
+//! (`VICTORY_GPU_TIMING`).
+//!
+//! Here a list made ahead, one timestamp and its way into memory the PC
+//! reads (as `stamps` has them for the timeline), goes ahead of every
+//! submission, wherever the kind of its lists changes, and behind it. The
+//! ticks between two that follow each other are the time of the kind
+//! between them; between one submission's last and the next one's first,
+//! the card ran lists that are not a submission's (card steps of ours sent
+//! on their own, fetches, tiles) or nothing. A title list's time holds the
+//! fills and copies of ours recorded into it.
+//!
+//! Cost: the lists made once ([`MOST`] of them on one allocator), and some
+//! lists more in each call to the queue (three for a submission of one
+//! run with a prelude).
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use windows::core::Interface;
+
+use super::*;
+
+/// Timestamps in the air at most; a submission that would need more goes
+/// unmarked.
+const MOST: usize = 4096;
+
+/// What follows a mark: a title's list, a prelude, the compare of copies in
+/// the card's memory, or nothing of this submission (its end).
+pub(super) const TITLE: u8 = 0;
+pub(super) const PRELUDE: u8 = 1;
+pub(super) const CHECK: u8 = 2;
+const END: u8 = 3;
+
+struct Marks {
+    lists: Vec<ID3D12CommandList>,
+    /// The mapping of what they write, a tick count each.
+    back: usize,
+    _kept: (ID3D12CommandAllocator, ID3D12QueryHeap, ID3D12Resource),
+    frequency: u64,
+}
+
+// SAFETY: free-threaded objects, and a mapping read and zeroed under `AIR`.
+unsafe impl Send for Marks {}
+// SAFETY: as above.
+unsafe impl Sync for Marks {}
+
+static MARKS: OnceLock<Option<Marks>> = OnceLock::new();
+
+/// A mark sent: its place, the kind that follows it, when it was placed
+/// (milliseconds), and whether what ran before it is unknown (a submission
+/// went unmarked).
+type Mark = (usize, u8, u64, bool);
+
+/// The marks not read yet, in the order they run; the next place; the last
+/// mark read (ticks, kind); whether a submission went unmarked since.
+struct Air {
+    marks: VecDeque<Mark>,
+    next: usize,
+    last: Option<(u64, u8)>,
+    broken: bool,
+}
+
+static AIR: Mutex<Air> = Mutex::new(Air { marks: VecDeque::new(), next: 0, last: None, broken: false });
+
+/// Ticks by kind (title, prelude, compare, between submissions), marks
+/// read, and submissions unmarked, since the last frame-rate line.
+static SUMS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+pub(super) fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_CARD_TIMES"))
+}
+
+fn marks(host: &Host) -> Option<&'static Marks> {
+    MARKS
+        .get_or_init(|| match host.make_marks() {
+            Ok(marks) => Some(marks),
+            Err(e) => {
+                tracing::warn!(error = %e, "the card's times by kind are not taken (VICTORY_CARD_TIMES)");
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// Where marks go among lists of these kinds: before the first, before
+/// each whose kind differs from the one ahead of it, and behind the last.
+/// As (place among the lists, kind that follows).
+fn places(kinds: &[u8]) -> Vec<(usize, u8)> {
+    let mut out = Vec::new();
+    for (i, &kind) in kinds.iter().enumerate() {
+        if i == 0 || kinds[i - 1] != kind {
+            out.push((i, kind));
+        }
+    }
+    if !kinds.is_empty() {
+        out.push((kinds.len(), END));
+    }
+    out
+}
+
+/// Puts the marks among a submission's `lists` (of `kinds`, one each), and
+/// moves `firsts`, where each run's lists start, with them. Under the
+/// submission lock, so the marks are in the order the card runs them.
+pub(super) fn mark(host: &Host, lists: &mut Vec<Option<ID3D12CommandList>>, kinds: &[u8], firsts: &mut [usize]) {
+    if !on() || kinds.len() != lists.len() {
+        return;
+    }
+    let Some(marks) = marks(host) else {
+        return;
+    };
+    let mut air = AIR.lock().unwrap_or_else(|e| e.into_inner());
+    read(marks, &mut air);
+    let places = places(kinds);
+    if air.marks.len() + places.len() > MOST {
+        air.broken = true;
+        SUMS[5].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let now = coarse_ms();
+    let mut with = Vec::with_capacity(lists.len() + places.len());
+    let mut moved = vec![0; lists.len() + 1];
+    let mut places = places.into_iter().peekable();
+    for i in 0..=lists.len() {
+        moved[i] = with.len();
+        if let Some(&(_, kind)) = places.peek().filter(|(at, _)| *at == i) {
+            places.next();
+            let at = air.next;
+            air.next = (at + 1) % MOST;
+            let broken = std::mem::take(&mut air.broken);
+            air.marks.push_back((at, kind, now, broken));
+            with.push(Some(marks.lists[at].clone()));
+        }
+        if i < lists.len() {
+            with.push(lists[i].take());
+        }
+    }
+    for first in firsts.iter_mut() {
+        *first = moved[(*first).min(lists.len())];
+    }
+    *lists = with;
+}
+
+/// Reads the marks the card has written, in order, and adds the ticks
+/// between each two to the kind between them. A mark the card has not
+/// written five seconds after it was placed was never run (its submission
+/// was dropped): what is around it is not counted.
+fn read(marks: &Marks, air: &mut Air) {
+    let now = coarse_ms();
+    while let Some(&(at, kind, placed, broken)) = air.marks.front() {
+        let slot = (marks.back + 8 * at) as *mut u64;
+        // SAFETY: the mapping holds `MOST` tick counts; only the card writes
+        // this one, once, and it is read whole.
+        let ticks = unsafe { slot.read_volatile() };
+        if ticks == 0 {
+            if now < placed.saturating_add(5_000) {
+                break;
+            }
+            air.marks.pop_front();
+            air.last = None;
+            continue;
+        }
+        // SAFETY: as above; the card has written it and does not again
+        // before its place is taken anew.
+        unsafe { slot.write_volatile(0) };
+        air.marks.pop_front();
+        if let Some((before, was)) = air.last.filter(|_| !broken) {
+            SUMS[usize::from(was)].fetch_add(ticks.saturating_sub(before), Ordering::Relaxed);
+        }
+        SUMS[4].fetch_add(1, Ordering::Relaxed);
+        air.last = Some((ticks, kind));
+    }
+}
+
+/// With the frame rate.
+pub(super) fn line(frames: f64) {
+    if !on() {
+        return;
+    }
+    let Some(Some(marks)) = MARKS.get() else {
+        return;
+    };
+    read(marks, &mut AIR.lock().unwrap_or_else(|e| e.into_inner()));
+    let sums = [0, 1, 2, 3, 4, 5].map(|i| SUMS[i].swap(0, Ordering::Relaxed));
+    let ms = |ticks: u64| ticks as f64 * 1e3 / marks.frequency as f64 / frames;
+    tracing::info!(
+        "the card's time per frame by what it ran (VICTORY_CARD_TIMES=1): {:.1} ms in the title's lists (the fills and copies of ours \
+         recorded into them too), {:.1} in preludes (uploads, twins' copies), {:.1} comparing copies in the card's memory, {:.1} \
+         between submissions (lists of ours sent on their own, or nothing); {:.0} marks read a frame, {} submissions unmarked",
+        ms(sums[0]),
+        ms(sums[1]),
+        ms(sums[2]),
+        ms(sums[3]),
+        sums[4] as f64 / frames,
+        sums[5],
+    );
+}
+
+impl Host {
+    fn make_marks(&self) -> windows::core::Result<Marks> {
+        let Some((buffer, back)) = self.shared_buffer_now(8 * MOST as u64) else {
+            return Err(windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY));
+        };
+        // SAFETY: plain object creation; a fresh mapping of that size.
+        unsafe {
+            std::ptr::write_bytes(back, 0, 8 * MOST);
+            let mut heap: Option<ID3D12QueryHeap> = None;
+            self.device.CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: MOST as u32, NodeMask: 0 },
+                &mut heap,
+            )?;
+            let heap = heap.ok_or_else(windows::core::Error::empty)?;
+            let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+            let mut lists = Vec::with_capacity(MOST);
+            for at in 0..MOST as u32 {
+                let list: ID3D12GraphicsCommandList =
+                    self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, at);
+                list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, at, 1, &buffer, u64::from(at) * 8);
+                list.Close()?;
+                lists.push(list.cast()?);
+            }
+            let frequency = self.queue.GetTimestampFrequency()?.max(1);
+            tracing::info!(marks = MOST, frequency, "the card's times by kind are taken (VICTORY_CARD_TIMES=1)");
+            Ok(Marks { lists, back: back as usize, _kept: (allocator, heap, buffer), frequency })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mark ahead of each change of kind and one behind the last list.
+    #[test]
+    fn marks_stand_where_the_kind_changes() {
+        assert_eq!(places(&[]), []);
+        assert_eq!(places(&[TITLE]), [(0, TITLE), (1, END)]);
+        assert_eq!(
+            places(&[PRELUDE, TITLE, TITLE, PRELUDE, TITLE, CHECK]),
+            [(0, PRELUDE), (1, TITLE), (3, PRELUDE), (4, TITLE), (5, CHECK), (6, END)]
+        );
+    }
+}
