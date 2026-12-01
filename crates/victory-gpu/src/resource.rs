@@ -1369,13 +1369,48 @@ pub(crate) fn read_from(layout: &victory_formats::texture::Layout, first: u32) -
     if layout.bytes_from(first) < layout.size { first } else { 0 }
 }
 
+/// `VICTORY_TEXTURE_MAX_SIDE=<texels>` (off by default, not run; 256 at
+/// least): the host copy of a block-compressed texture the title places
+/// begins at the first level whose longer side is at most this, though the
+/// title's views show a larger one. A level less is a quarter of the
+/// texture's bytes on the card and in what is uploaded; the picture is
+/// that much less sharp up close. A shader that reads such a texture by
+/// texel, not by coordinate, or a copy on the card into its levels, would
+/// be wrong: none is known of block-compressed ones.
+#[cfg(windows)]
+fn max_side() -> u64 {
+    static SIDE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        let side = std::env::var("VICTORY_TEXTURE_MAX_SIDE").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|s| *s > 0);
+        if let Some(side) = side {
+            tracing::info!(side = side.max(256), "VICTORY_TEXTURE_MAX_SIDE: placed block-compressed textures are kept from the level of this side on");
+        }
+        side.map_or(0, |s| s.max(256))
+    })
+}
+
+/// The level views that start at `first` are served from under
+/// [`max_side`] `side` (0: off): of a texture in blocks, the first level
+/// from `first` on whose longer side is at most `side`.
+#[cfg(any(windows, test))]
+fn smaller_first(first: u32, width: u64, height: u64, block: u64, side: u64) -> u32 {
+    if side == 0 || block <= 1 {
+        return first;
+    }
+    let mut level = first;
+    while level < 15 && (width >> level).max(height >> level) > side {
+        level += 1;
+    }
+    level
+}
+
 /// The level a host copy begins at for views that start at `first`: one the
 /// host can have as a texture's level 0 ([`read_from`]; block-compressed
 /// formats in whole blocks).
 #[cfg(windows)]
 fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
     const TEXTURE_2D: u32 = 3;
-    if first == 0
+    if (first == 0 && max_side() == 0)
         || !fills(desc)
         || desc.dimension != TEXTURE_2D
         || desc.depth_or_array_size != 1
@@ -1392,6 +1427,7 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
         return 0;
     }
     let block = u64::from(layout.desc.block.max(1));
+    let first = smaller_first(first, desc.width, u64::from(desc.height), block, max_side());
     let mut base = read_from(layout, first).min(u32::from(desc.mip_levels) - 1);
     let whole = |side: u64| side != 0 && side.is_multiple_of(block);
     while base > 0 && !(whole(desc.width >> base) && whole(u64::from(desc.height) >> base)) {
@@ -1790,8 +1826,8 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
-            if first != u32::MAX {
-                base = base_level(&r.desc, first);
+            if first != u32::MAX || max_side() != 0 {
+                base = base_level(&r.desc, if first == u32::MAX { 0 } else { first });
             }
         }
         MADE_IN_PC.set(false);
@@ -4220,6 +4256,16 @@ pub(crate) fn test_buffer(width: u64) -> This {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_side_limit_begins_block_textures_at_a_smaller_level() {
+        assert_eq!(smaller_first(0, 4096, 4096, 4, 0), 0);
+        assert_eq!(smaller_first(0, 4096, 2048, 4, 1024), 2);
+        assert_eq!(smaller_first(3, 4096, 4096, 4, 1024), 3);
+        assert_eq!(smaller_first(0, 1024, 512, 4, 1024), 0);
+        // Not in blocks: as the title views it.
+        assert_eq!(smaller_first(0, 4096, 4096, 1, 1024), 0);
+    }
 
     /// A mipped BC texture in the PC's memory that the card reads
     /// ([`textures_in_pc`]): the runtime takes the heap (custom, no CPU
