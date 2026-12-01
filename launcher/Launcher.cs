@@ -563,9 +563,9 @@ namespace Foxhound
                     new string[] { "Off (tested)", "On (log only)" },
                     "Logs where the graphics card spends each frame: game commands, setup work, copy comparisons, and time between submissions. Turn it on for a short diagnostic run."),
                 new Opt("texturerecheck", "Texture recheck", false, "off",
-                    new string[] { "off", "on" },
-                    new string[] { "Off (tested)", "On (diagnostic)" },
-                    "Keep checking visible textures for updates after the usual initial checks. Use this for a short diagnostic run."),
+                    new string[] { "off", "on", "100", "30" },
+                    new string[] { "Off (tested)", "On, every 400 frames (diagnostic)", "On, every 100 frames (diagnostic)", "On, every 30 frames (diagnostic)" },
+                    "Keep checking visible textures for updates after the usual initial checks. Shorter spacing costs more; the cost has not been measured."),
                 new Opt("wcback", "Write-combine back copies", false, "off",
                     new string[] { "off", "on" },
                     new string[] { "Off (tested)", "Allowed (diagnostic)" },
@@ -638,6 +638,7 @@ namespace Foxhound
         public static readonly string[] NotOfShaders = {
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FSR_PATH", "VICTORY_FSR_SMALL_SCENE", "VICTORY_OWN_UPSCALE", "VICTORY_OWN_UPSCALE_JITTER", "VICTORY_TEXTURE_MAX_SIDE",
+            "VICTORY_HEAP_RECHECK_EVERY",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_PLACED_READS", "VICTORY_COMMIT_CAP_MB", "VICTORY_LET_GO_SUPERSEDED", "VICTORY_WINDOW_KB", "VICTORY_WINDOW_TAILS", "VICTORY_CARD_TIMES", "VICTORY_HEAP_RECHECK_ON", "VICTORY_POOL_COMPACT", "VICTORY_PER_PAGE", "VICTORY_PER_PAGE_IN_PLACE", "VICTORY_PER_PAGE_IN_PLACE_MB", "VICTORY_PER_PAGE_BUDGET", "VICTORY_POOL_CHUNK_MB", "VICTORY_REFRESH_FILTER", "VICTORY_VIEW_SHARDS", "VICTORY_INDIRECT_PIPELINE_REUSE", "VICTORY_LIST_NORMAL", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_THIN_THREADS", "VICTORY_PIPELINE_WORKERS", "VICTORY_LAND_THREADS", "VICTORY_WIDE_THREADS", "VICTORY_SEND_UNWRITTEN", "VICTORY_GPU_ONLY_MB", "VICTORY_RESIDENCY_HIGH", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
@@ -729,7 +730,11 @@ namespace Foxhound
             if (memoryLayout == "pages-no-budget") env["VICTORY_PER_PAGE_BUDGET"] = "0";
             if (s.Get("readtrack", "off") == "on") env["VICTORY_READ_TRACKING"] = "1";
             if (s.Get("cardtimes", "off") == "on") env["VICTORY_CARD_TIMES"] = "1";
-            if (s.Get("texturerecheck", "off") == "on") env["VICTORY_HEAP_RECHECK_ON"] = "1";
+            string textureRecheck = s.Get("texturerecheck", "off");
+            if (textureRecheck == "on" || textureRecheck == "100" || textureRecheck == "30")
+                env["VICTORY_HEAP_RECHECK_ON"] = "1";
+            if (textureRecheck == "100" || textureRecheck == "30")
+                env["VICTORY_HEAP_RECHECK_EVERY"] = textureRecheck;
             if (s.Get("wcback", "off") == "on") env["VICTORY_WC_NO_BACK"] = "0";
             if (s.Get("poolcompact", "off") == "on") env["VICTORY_POOL_COMPACT"] = "1";
             if (s.Get("refreshfilter", "off") == "on") env["VICTORY_REFRESH_FILTER"] = "1";
@@ -1558,7 +1563,7 @@ namespace Foxhound
             head.Location = new Point(28, 20);
             Label note = Theme.Label("F1 or Esc: back to the game. The game keeps running behind this menu.", Theme.Small, Theme.Dim);
             note.Location = new Point(30, 58);
-            panel = new OptionsPanel(store, card, 624);
+            panel = new OptionsPanel(store, card, 600);
             panel.Location = new Point(28, 88);
             panel.Changed += delegate(Opt o) { Count(); if (Changed != null) Changed(o); };
             waiting = Theme.Label("", Theme.Small, Theme.Accent);

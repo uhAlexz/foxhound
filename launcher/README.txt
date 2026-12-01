@@ -110,6 +110,8 @@ Use the same save, set in-game textures to Low, and take the same route past
 the robbery. Report FPS and send the log.
 After Run H, take the same route for a few minutes with Card frame timing
 set to "On (log only)". Send the log and restore the setting.
+Next, repeat on Run H's settings with Submission order set to "Placed order
+and reads on the card (experimental)". Send the log and restore the setting.
 
 For the runs below, take the same route for a few minutes, send each log,
 and restore the settings you changed before the next run.
@@ -137,8 +139,8 @@ and restore the settings you changed before the next run.
 
 Other diagnostic runs: Repeat Run H's settings and route for a few minutes
 with one of the changes below. Send each log and restore the setting.
-  Submission order: "Placed order and reads on the card (experimental)".
-  Texture recheck: "On (diagnostic)".
+  H5, Texture recheck: "On, every 100 frames (diagnostic)". Shorter spacing
+  increases the cost, which has not been measured.
   Write-combine back copies: "Allowed (diagnostic)".
   Texture block compaction: "On (experimental)".
 Card-buffer comparison: Only if Run H's log still shows the card over budget,
@@ -151,6 +153,14 @@ Send the log and remove that line afterward.
 Run I: Only if FPS or the picture is worse in Run H, repeat it with Game
 memory layout set to "Per page, no budget rules (experimental)". Keep the
 other settings, save, and route the same. Report FPS and send the log.
+
+Shader capture: For one run that reaches gameplay, before launching, paste
+VICTORY_SHADER_SAVE=C:\FrosthoundShaderCapture
+on its own line in Advanced > Further switches (or use another writable
+folder). The folder receives every shader the run translates and can get
+large. Afterward, send 6b82bc7d22016cb5.compute.cdxil from that folder if
+present, and remove the line from Further switches. If a model is invisible,
+note where you were and roughly how far into the run it happened.
 
 Where things are
 ----------------

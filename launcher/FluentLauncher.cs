@@ -358,7 +358,7 @@ namespace Foxhound
             { "memlayout", "Choose how copies of game memory outside buffers are split." },
             { "readtrack", "Choose whether textures nothing reads give up card memory." },
             { "cardtimes", "Log where the graphics card spends each frame." },
-            { "texturerecheck", "Keep checking visible textures the game may repaint." },
+            { "texturerecheck", "Keep checking visible textures the game may repaint. Shorter spacing costs more; the cost is unmeasured." },
             { "wcback", "Allow writes from large write-combined copies to go back to game memory." },
             { "poolcompact", "Free sparsely used texture blocks when the card is over budget." },
             { "smallscene", "Render a 960x540 scene and upscale it on the 1080p Series S profile." },
