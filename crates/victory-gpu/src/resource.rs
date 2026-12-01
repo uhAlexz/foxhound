@@ -2118,6 +2118,8 @@ pub(crate) fn room_line(budget: u64) -> u64 {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *SET.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ROOM_PERCENT").is_some()) {
         budget / 100 * room_percent()
+    } else if crate::shadow::per_page() {
+        small_card_line(budget)
     } else {
         line_for(budget)
     }
@@ -2133,6 +2135,17 @@ pub(crate) fn room_line(budget: u64) -> u64 {
 #[cfg(any(windows, test))]
 fn line_for(budget: u64) -> u64 {
     budget.saturating_sub((768u64 << 20).max(budget / 20)).max(budget / 100 * 90)
+}
+
+/// Per page (`VICTORY_PER_PAGE=1`), [`line_for`] a card of under 7.5 GiB
+/// is 80 % of the budget, not 90: with the line at 4,710 MB of 5,234 the
+/// card stood at 5,434 to 5,470 MB in run C (16 GB, RTX 3050), over its
+/// budget, by what is made with no room test, and what does not fit goes
+/// to the PC's shared memory, which was over its budget too. Fewer
+/// textures are on the card at once for it. Not measured.
+#[cfg(any(windows, test))]
+fn small_card_line(budget: u64) -> u64 {
+    if budget < 7_680 << 20 { line_for(budget).min(budget / 100 * 80) } else { line_for(budget) }
 }
 
 /// For the card accounting line ([`card_accounting`]): the title texture
@@ -5509,6 +5522,15 @@ float4 lit() : SV_Target { return 1.0; }
         // 6 GB: 90 % (768 MiB would be more than a tenth).
         assert_eq!(line_for(6_000 * MIB), 6_000 * MIB / 100 * 90);
         assert_eq!(line_for(0), 0);
+    }
+
+    /// Per page: 80 % on a card of under 7.5 GiB, the same line above.
+    #[test]
+    fn small_card_line_is_four_fifths() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(small_card_line(5_234 * MIB), 5_234 * MIB / 100 * 80);
+        assert_eq!(small_card_line(10_600 * MIB), line_for(10_600 * MIB));
+        assert_eq!(small_card_line(0), 0);
     }
 
     /// L0 copies come back once use is under the line, not a tenth of the

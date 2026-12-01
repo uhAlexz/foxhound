@@ -148,6 +148,11 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         windows_used_lately_mib = crate::shadow::WINDOWS_KEPT[1].load(Ordering::Relaxed) >> 20,
         windows_idle_held = crate::shadow::WINDOWS_KEPT[2].load(Ordering::Relaxed),
         windows_idle_held_mib = crate::shadow::WINDOWS_KEPT[3].load(Ordering::Relaxed) >> 20,
+        shared_short_sweeps = crate::shadow::SHORT[0].load(Ordering::Relaxed),
+        window_buffers_refused = crate::shadow::SHORT[1].load(Ordering::Relaxed),
+        windows_let_go_for_room = crate::shadow::SHORT[2].load(Ordering::Relaxed),
+        windows_let_go_for_room_mib = crate::shadow::SHORT[3].load(Ordering::Relaxed) >> 20,
+        windows_made_after = crate::shadow::SHORT[4].load(Ordering::Relaxed),
         placed_copies = crate::resource::PLACED_CENSUS[0].load(Ordering::Relaxed),
         placed_copies_mib = crate::resource::PLACED_CENSUS[1].load(Ordering::Relaxed) >> 20,
         overlapped_copies = crate::resource::PLACED_CENSUS[2].load(Ordering::Relaxed),
@@ -218,6 +223,44 @@ fn sample_shared_free(now: u64) -> u64 {
         FREE.store(budget.saturating_sub(used), Ordering::Relaxed);
     }
     FREE.load(Ordering::Relaxed)
+}
+
+/// For [`shared_short`]: the budget of the PC's memory shared with the
+/// card and its use, sampled at most every 32 ms; none before a sample.
+fn sample_shared(now: u64) -> Option<(u64, u64)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static SHARED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    let next = NEXT.load(Ordering::Relaxed);
+    if now >= next
+        && NEXT.compare_exchange(next, now.saturating_add(32), Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        && let Some([_, _, budget, used]) = crate::host::host().and_then(|h| h.video_memory())
+    {
+        SHARED[0].store(budget, Ordering::Relaxed);
+        SHARED[1].store(used, Ordering::Relaxed);
+    }
+    let budget = SHARED[0].load(Ordering::Relaxed);
+    (budget > 0).then(|| (budget, SHARED[1].load(Ordering::Relaxed)))
+}
+
+/// How short the PC's memory shared with the card is, of a budget of
+/// `budget` with `used` in use: 0 with an eighth or more of it free, 1
+/// with less, 2 with under a sixteenth.
+fn short_for(budget: u64, used: u64) -> u8 {
+    let free = budget.saturating_sub(used);
+    u8::from(free < budget / 8) + u8::from(free < budget / 16)
+}
+
+/// With `VICTORY_PER_PAGE=1` only ([`crate::shadow::per_page`]):
+/// [`short_for`] the shared memory now, whatever the commit brake says.
+/// An eighth of the budget is kept free (AnyPS5's and fpPS4's rule): in
+/// run C (16 GB, RTX 3050) the windows outside buffers took it to 7,672
+/// of 7,475 MB and Windows refused the uploads. `crate::shadow::let_go_idle`
+/// lets idle windows go the sooner the shorter it is.
+pub(crate) fn shared_short() -> u8 {
+    if !crate::shadow::per_page() {
+        return 0;
+    }
+    sample_shared(crate::host::coarse_ms()).map_or(0, |(budget, used)| short_for(budget, used))
 }
 
 /// Shared memory left under its budget below which [`braking`] holds too.
@@ -500,6 +543,19 @@ mod tests {
         assert_eq!(pc_texture_line_for(2 * GIB, true, None), 1536 * MIB);
         assert_eq!(pc_texture_line_for(8 * GIB, true, Some(4096)), 4 * GIB);
         assert_eq!(pc_texture_line_for(8 * GIB, false, Some(0)), 0);
+    }
+
+    /// An eighth of the shared budget is kept free; under a sixteenth is
+    /// shorter still.
+    #[test]
+    fn shared_memory_is_short_under_an_eighth_free() {
+        let budget = 7_475 * MIB;
+        assert_eq!(short_for(budget, 2_735 * MIB), 0);
+        assert_eq!(short_for(budget, budget - budget / 8), 0);
+        assert_eq!(short_for(budget, budget - budget / 8 + 1), 1);
+        assert_eq!(short_for(budget, budget - budget / 16 + 1), 2);
+        assert_eq!(short_for(budget, 7_672 * MIB), 2);
+        assert_eq!(short_for(0, 0), 0);
     }
 
     #[test]

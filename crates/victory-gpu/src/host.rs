@@ -2450,6 +2450,14 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     drop(freed);
 }
 
+/// What a list refused for want of memory lets go, for a window's buffer
+/// the host refused (`crate::shadow`, per page).
+pub(crate) fn trim_spares() {
+    trim_spare_chunks();
+    trim_list_uploads();
+    send::trim();
+}
+
 /// Drops spare scratch chunks kept idle when host memory is pressured.
 fn trim_spare_chunks() {
     let freed: Vec<(Chunk, u64)> = {

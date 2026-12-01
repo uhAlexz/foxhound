@@ -3497,6 +3497,13 @@ pub(crate) fn let_go_idle() {
         // and Windows refused the uploads (Frosthound, 16 GB, RTX 3050).
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
         let idle_ms = if crate::residency::braking() { idle_ms.min(1000) } else { idle_ms };
+        // Per page: an eighth of the shared budget is kept free, with or
+        // without the brake (`crate::residency::shared_short`).
+        let short = crate::residency::shared_short();
+        let idle_ms = idle_ms.min([u64::MAX, 1000, 250][short as usize]);
+        if short != 0 {
+            SHORT[0].fetch_add(1, Ordering::Relaxed);
+        }
         // For the memory line: windows used lately, and idle ones held by a
         // list or a slot of ours (a slot keeps what it views).
         let mut kept = [0u64; 4];
@@ -3535,6 +3542,38 @@ pub(crate) fn let_go_idle() {
         // submission is running after all.
         crate::host::retire(shadow);
     }
+}
+
+/// Per page (`crate::residency::shared_short`): sweeps with the shared
+/// memory short; windows whose buffer the host refused; windows let go at
+/// once for one, and their bytes; and those made after that.
+pub(crate) static SHORT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// Per page: the host refused a window's buffer. Every window in `map`
+/// that nothing holds ([`let_go_idle`]'s test) and nothing asked for in
+/// this frame is let go at once, with the host's spare memory, for the
+/// buffer to be asked for again. Whether any went.
+fn let_go_for_room(map: &mut BTreeMap<(u64, u64), Arc<Shadow>>) -> bool {
+    let n = SHORT[1].fetch_add(1, Ordering::Relaxed);
+    let free: Vec<(u64, u64)> = map
+        .iter()
+        .filter(|(_, s)| crate::host::long_ago(s.used.load(Ordering::Relaxed), 0, 1) && Arc::strong_count(s) == 1 && crate::host::references(&s.buffer) == 1)
+        .map(|(key, _)| *key)
+        .collect();
+    let gone: Vec<Arc<Shadow>> = free.into_iter().filter_map(|key| map.remove(&key)).collect();
+    let (went, bytes) = (gone.len() as u64, gone.iter().map(|s| s.len).sum::<u64>());
+    SHORT[2].fetch_add(went, Ordering::Relaxed);
+    SHORT[3].fetch_add(bytes, Ordering::Relaxed);
+    if n < 8 || n.is_multiple_of(256) {
+        tracing::warn!(windows = went, mb = bytes >> 20, refused = n + 1, "per page: the host refused a window's buffer: idle windows and spare memory let go, asked again");
+    }
+    for shadow in gone {
+        LET_GO[0].fetch_add(1, Ordering::Relaxed);
+        LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
+        crate::host::retire(shadow);
+    }
+    crate::host::trim_spares();
+    went != 0
 }
 
 /// For the memory line, at the last sweep: windows outside buffers used
@@ -6343,7 +6382,16 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
-    let (buffer, data) = host()?.shared_buffer(len)?;
+    let (buffer, data) = match host()?.shared_buffer(len) {
+        Some(made) => made,
+        None if per_page() => {
+            let_go_for_room(&mut map);
+            let made = host()?.shared_buffer(len)?;
+            SHORT[4].fetch_add(1, Ordering::Relaxed);
+            made
+        }
+        None => return None,
+    };
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
     // With room for windows on the card (`window_card_most`): shaders get a
     // buffer there, and the one just made is the CPU's side.
