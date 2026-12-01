@@ -276,9 +276,15 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
     );
 }
 
+/// An allocation was refused and the memory line for it is still to be
+/// written. [`allocation_error`] is called under the lock of whoever
+/// allocated (the texture pool, the windows), which [`log_memory`] takes
+/// itself, so the line is left to the next [`refresh`].
+static REFUSED_TO_LOG: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
-        log_memory("Windows refused an allocation: not enough memory", 1000);
+        REFUSED_TO_LOG.store(true, Ordering::Relaxed);
         RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
     }
 }
@@ -559,7 +565,9 @@ pub(crate) fn refresh() {
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let braked = braking();
     let was = pressured();
-    if braked || was {
+    if REFUSED_TO_LOG.swap(false, Ordering::Relaxed) {
+        log_memory("Windows refused an allocation: not enough memory", 0);
+    } else if braked || was {
         log_memory("every second under pressure or braking", 1000);
     } else if tight_host_ram() {
         log_memory("every 5 s on a 16 GB PC", 5000);
