@@ -18,12 +18,13 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use crate::streamline::{COLOUR, OUTPUT, Upscale};
 
 const SHADER: &str = r#"
-#define RS "RootConstants(num32BitConstants=8, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(num32BitConstants=9, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 cbuffer Sizes : register(b0) {
     float2 render;   // the rectangle of the colour that holds the scene, in texels
     float2 texel;    // one texel of the colour, in its coordinates
     float2 jitter;   // added to a place in the scene, in texels
     float2 scale;    // output pixels to texels
+    float specks;    // a texel is no brighter than this multiple of those around it (0: as it is)
 };
 Texture2D<float4> colour : register(t0);
 RWTexture2D<float4> output : register(u0);
@@ -33,7 +34,24 @@ SamplerState linear_clamp : register(s0);
 void main(uint3 id : SV_DispatchThreadID) {
     float2 at = (float2(id.xy) + 0.5) * scale + jitter;
     at = clamp(at, 0.5, render - 0.5);
-    output[id.xy] = colour.SampleLevel(linear_clamp, at * texel, 0);
+    float4 c = colour.SampleLevel(linear_clamp, at * texel, 0);
+    if (specks > 0.0) {
+        // Single bright texels (rays' noise that nothing over time smooths
+        // here): bounded by the brightest of eight texels two away.
+        static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+        int2 p = int2(at);
+        int2 last = int2(render) - 1;
+        float around = 0.0;
+        for (int y = -2; y <= 2; y += 2) for (int x = -2; x <= 2; x += 2) {
+            if (x == 0 && y == 0) continue;
+            float3 n = colour.Load(int3(clamp(p + int2(x, y), int2(0, 0), last), 0)).rgb;
+            around = max(around, dot(max(n, 0.0), LUMA));
+        }
+        float has = dot(max(c.rgb, 0.0), LUMA);
+        float most = specks * around + 0.02;
+        if (has > most) c.rgb *= most / has;
+    }
+    output[id.xy] = c;
 }
 "#;
 
@@ -65,6 +83,16 @@ fn jitter_sign() -> f32 {
         Ok("-1") => -1.0,
         _ => 1.0,
     })
+}
+
+/// `VICTORY_OWN_UPSCALE=2` (off by default): single texels brighter than
+/// twice the brightest around them are brought down to that. The title's
+/// upscaler smooths the noise of its rays' passes over frames; this pass
+/// reads one frame, and on an RTX 3050 the noise showed as white specks.
+/// Small true lights (a far lamp of one texel) are dimmed with them.
+fn specks() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| if std::env::var("VICTORY_OWN_UPSCALE").as_deref().map(str::trim) == Ok("2") { 2.0 } else { 0.0 })
 }
 
 /// Formats a shader may write to as they are on any card of feature level
@@ -290,7 +318,8 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
     let texture = [from_desc.Width as u32, from_desc.Height];
     let render = [camera.render[0].min(texture[0]), camera.render[1].min(texture[1])];
     let size = [camera.output[0].min(to_desc.Width as u32), camera.output[1].min(to_desc.Height)];
-    let constants = constants(render, texture, size, camera.jitter, jitter_sign());
+    let mut constants = constants(render, texture, size, camera.jitter, jitter_sign()).to_vec();
+    constants.push(specks());
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let slot = NEXT.fetch_add(2, Relaxed) % VIEWS;
     let cpu = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + i) * pass.step) as usize };
@@ -326,7 +355,7 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetComputeRootSignature(&pass.root);
         list.SetPipelineState(&pass.pipeline);
-        list.SetComputeRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
+        list.SetComputeRoot32BitConstants(0, 9, constants.as_ptr().cast(), 0);
         list.SetComputeRootDescriptorTable(1, gpu(0));
         list.SetComputeRootDescriptorTable(2, gpu(1));
         list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
