@@ -550,8 +550,10 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
         if let (Some(((root, pipeline), (vectors, vectors_format, vectors_size))), Some(kept)) = (&moved, kept.as_mut()) {
             // The one written last is read, the other written; the views
             // of the colour and the output are moved to the tables' places.
-            let read = kept.turn.unwrap_or(0);
+            // On the first frame nothing was written yet: the other one
+            // is read (weighed at nothing), never the one being written.
             let written = kept.turn.map_or(0, |turn| 1 - turn);
+            let read = 1 - written;
             let fresh = if kept.turn.is_none() || camera.reset { 1.0 } else { 0.1 };
             let plain = |texture: &ID3D12Resource, format: DXGI_FORMAT, at: u32| {
                 device.CreateShaderResourceView(
@@ -590,18 +592,14 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
             host.keep(&kept.textures[0]);
             host.keep(&kept.textures[1]);
             let (unordered_access, shader_read) = (D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            if read != written {
-                list.ResourceBarrier(&[crate::host::transition(&kept.textures[read], unordered_access, shader_read)]);
-            }
+            list.ResourceBarrier(&[crate::host::transition(&kept.textures[read], unordered_access, shader_read)]);
             list.SetComputeRootSignature(root);
             list.SetPipelineState(pipeline);
             list.SetComputeRoot32BitConstants(0, 16, all.as_ptr().cast(), 0);
             list.SetComputeRootDescriptorTable(1, gpu(0));
             list.SetComputeRootDescriptorTable(2, gpu(3));
             list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-            if read != written {
-                list.ResourceBarrier(&[crate::host::transition(&kept.textures[read], shader_read, unordered_access)]);
-            }
+            list.ResourceBarrier(&[crate::host::transition(&kept.textures[read], shader_read, unordered_access)]);
             kept.turn = Some(written);
         } else {
             list.SetComputeRootSignature(&pass.root);
