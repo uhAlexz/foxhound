@@ -196,17 +196,23 @@ fn shipping_sizes(render: [u32; 2], output: [u32; 2]) -> Option<([u32; 2], [u32;
     ((render, output) != (SHIPPING_MAX_RENDER, SHIPPING_MAX_OUTPUT)).then_some((SHIPPING_MAX_RENDER, SHIPPING_MAX_OUTPUT))
 }
 
-/// `VICTORY_FSR_SMALL_SCENE=1` (off by default; with `VICTORY_FSR_PATH=1`
-/// and a `VICTORY_DLSS_MODE` under quality, no DLSS): the title's own
-/// upscaler is made at the shipping sizes though the title asks for a
-/// smaller scene, and upscales that. An experiment: the shipping FSR4's
-/// tables are for 1280x720 in, and whether its dispatch takes a smaller
-/// render size in such a context is not known (not run). Without the
-/// switch such a context is not made and the title fails at its first
-/// upscaling.
-fn small_scene() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() == Ok("1"))
+/// `VICTORY_FSR_SMALL_SCENE=1` or `2` (off by default; with
+/// `VICTORY_FSR_PATH=1` and a `VICTORY_DLSS_MODE` under quality, no DLSS):
+/// the title's own upscaler is made at sizes its shipping FSR4 accepts
+/// though the title asks for a smaller scene, and upscales that. 1: at
+/// 1280x720 in, which its messages call the tight fixed-resolution
+/// allocation; 2: at 1920x1080 in, the "legacy allocation", the likelier
+/// to take a render size under its largest, for more of the card's memory.
+/// An experiment: whether its dispatch takes the smaller render size in
+/// either is not known (not run). Without the switch such a context is
+/// not made and the title fails at its first upscaling.
+fn small_scene() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_FSR_SMALL_SCENE").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
 }
 
 /// Whether a context asked at `render` and `output` is one for the
@@ -239,8 +245,12 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
     // Without DLSS, a scene smaller than the shipping one (`small_scene`):
     // the context is made at the shipping sizes and the title's own
     // upscaling runs on it, at the smaller render size its dispatch says.
-    let small = !clamped && small_scene() && fits_shipping(asked.max_render, asked.max_output);
-    let shipping = if small { Some((SHIPPING_MAX_RENDER, SHIPPING_MAX_OUTPUT)) } else { shipping };
+    let small = !clamped && small_scene() != 0 && fits_shipping(asked.max_render, asked.max_output);
+    let shipping = if small {
+        Some((if small_scene() == 2 { SHIPPING_MAX_OUTPUT } else { SHIPPING_MAX_RENDER }, SHIPPING_MAX_OUTPUT))
+    } else {
+        shipping
+    };
     let code = if let Some((render, output)) = shipping {
         let mut fitted = asked;
         fitted.max_render = render;
