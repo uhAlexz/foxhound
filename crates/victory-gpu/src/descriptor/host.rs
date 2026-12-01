@@ -586,6 +586,17 @@ fn record_key(handle: u64) -> u64 {
     if tag == VIEW_TAG { u64::from(generation) << 32 | u64::from(i) } else { 0 }
 }
 
+/// Where the placed textures start whose host copy was taken from them to
+/// empty its texture block (`crate::resource::empty_thin_block`), until a
+/// texture pass makes their slots due ([`HostHeap::texture_slots_moved`]).
+static MOVED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// The host copy of the placed texture at `start` left its texture block:
+/// the texture has none until its slots' next upload makes one.
+pub(crate) fn copy_moved(start: u64) {
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).push(start);
+}
+
 /// Levels on demand (`crate::tiles`): where the placed textures start
 /// whose last upload left a held level without tiles (the card had no
 /// room, or no heap could be had), and when (`crate::host::moment`). A
@@ -3064,6 +3075,37 @@ impl HostHeap {
     /// may take the room the others were asked for, and an upload that
     /// gives nothing is a whole texture staged and copied for nothing.
     const WAITING_A_PASS: usize = 128;
+
+    /// The slots of the placed textures whose host copy left its texture
+    /// block ([`copy_moved`]) are due from the next frame, as memory mapped
+    /// under them would make them: the upload makes the next copy, and the
+    /// slots show it when it has run. Slots tables read are left to their
+    /// draws. Returns how many slots it made due.
+    /// shortcut: kept in one place for all heaps, as the starts below.
+    pub(crate) fn texture_slots_moved(&self, frame: u64) -> usize {
+        if self.sampler {
+            return 0;
+        }
+        let starts = std::mem::take(&mut *MOVED.lock().unwrap_or_else(|e| e.into_inner()));
+        if starts.is_empty() {
+            return 0;
+        }
+        let mut slots: Vec<u32> = {
+            let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
+            starts
+                .iter()
+                .flat_map(|&start| placed.slots_at(start))
+                .collect()
+        };
+        slots.sort_unstable();
+        slots.dedup();
+        slots.retain(|&slot| !self.tabled_lately(slot, frame));
+        let mut textures = self.queue(super::queue_site::MADE_DUE);
+        for &slot in &slots {
+            textures.changed(slot, frame, frame + 1);
+        }
+        slots.len()
+    }
 
     pub(crate) fn texture_views_remade(&self) -> usize {
         if self.sampler {

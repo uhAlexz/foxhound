@@ -2542,6 +2542,7 @@ pub(crate) fn let_go_idle() {
         }
     }
     back_to_card(&all, memory);
+    empty_thin_block(&all, memory);
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
@@ -2553,6 +2554,97 @@ pub(crate) fn let_go_idle() {
                 first.unwrap_or(0)
             )
         });
+    }
+}
+
+/// Since the start, for the memory line: host copies moved out of a thinly
+/// used texture block ([`empty_thin_block`]), their bytes, looks that had
+/// a block to empty, and copies in such a block left there for want of
+/// what is known of their memory.
+#[cfg(windows)]
+pub(crate) static COMPACTED: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// With `VICTORY_POOL_COMPACT=1` (`crate::pool::compact`), while the
+/// card's memory in use is over its budget: the host copies of placed
+/// textures the title fills that lie in the texture block being emptied
+/// (`crate::pool::draining`: the thinnest, which takes no new pieces
+/// meanwhile) are replaced as [`want_level`] replaces one for a copy with
+/// more levels. The copy leaves the resource; the slots that show it go on
+/// showing it; they are due at the next texture pass
+/// (`crate::descriptor::host::copy_moved`), whose upload makes a new copy in
+/// another block, fills it with the title's bytes and shows that;
+/// the old copy goes when no slot and no list holds it, and the block
+/// when it is empty. At most [`COMPACT_BYTES`] a look.
+///
+/// Left where they are: textures of objects, those the host wrote, those
+/// used within 2 s (being uploaded or drawn to), and those whose memory is
+/// not there at its first or last byte (the next copy could not be
+/// filled). Called by [`let_go_idle`] with the table of textures held.
+#[cfg(windows)]
+fn empty_thin_block(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    /// The bytes of copies replaced in one look: each is uploaded again.
+    const COMPACT_BYTES: u64 = 8 << 20;
+    if !crate::pool::compact() {
+        return;
+    }
+    let Some([budget, used, ..]) = memory else {
+        return;
+    };
+    if budget == 0 || used <= budget {
+        return;
+    }
+    let Some(block) = crate::pool::draining() else {
+        return;
+    };
+    COMPACTED[2].fetch_add(1, Relaxed);
+    let mut bytes = 0;
+    for &at in all {
+        if bytes >= COMPACT_BYTES {
+            break;
+        }
+        // SAFETY: in the table, held by the caller: not freed meanwhile.
+        let r = unsafe { &*(at as *const Resource) };
+        let last = r.host.used.load(Relaxed);
+        if last == 0
+            || !r.host.placed.load(Relaxed)
+            || !fills(&r.desc)
+            || !crate::host::long_ago(last, 2_000, 4)
+        {
+            continue;
+        }
+        if crate::texture::host_wrote(at) {
+            continue;
+        }
+        let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        if !made
+            .as_ref()
+            .is_some_and(|(host, _)| crate::pool::block_of(&host.texture) == Some(block))
+        {
+            continue;
+        }
+        let there = |at: u64| crate::host::read_into(at as *const u8, &mut [0u8; 1]);
+        let Some((start, _)) = crate::texture::staged_memory(at as This)
+            .filter(|&(start, len)| len > 0 && there(start) && there(start + len - 1))
+        else {
+            COMPACTED[3].fetch_add(1, Relaxed);
+            continue;
+        };
+        // Under the lock, as in `want_level`.
+        crate::texture::unstage(at as This);
+        r.host.grown.store(true, Relaxed);
+        if let Some(old) = made.take() {
+            bytes += old.0.bytes;
+            COMPACTED[0].fetch_add(1, Relaxed);
+            COMPACTED[1].fetch_add(old.0.bytes, Relaxed);
+            REPLACED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((crate::host::moment(), old));
+        }
+        drop(made);
+        crate::descriptor::host::copy_moved(start);
     }
 }
 

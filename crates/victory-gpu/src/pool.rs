@@ -265,6 +265,9 @@ struct Block<B> {
     /// When that was (ms).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     since: u64,
+    /// Until when (ms, [`now`]) nothing new is cut from it: it is being
+    /// emptied ([`Pool::drain`]). 0: not.
+    draining: u64,
 }
 
 struct Pool<B> {
@@ -334,12 +337,19 @@ impl<B: Clone> Pool<B> {
                 .blocks
                 .iter()
                 .enumerate()
-                .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b) && b.free.place(len, align).is_some()).map(|b| (b.free.1, i)))
+                .filter_map(|(i, b)| {
+                    b.as_ref()
+                        .filter(|b| {
+                            b.draining <= now && ripe.is(b) && b.free.place(len, align).is_some()
+                        })
+                        .map(|b| (b.free.1, i))
+                })
                 .min();
             found = fullest.and_then(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
         } else {
             for (i, block) in self.blocks.iter_mut().enumerate() {
                 if let Some(block) = block
+                    && block.draining <= now
                     && ripe.is(block)
                     && let Some(start) = block.free.take(len, align)
                 {
@@ -350,8 +360,12 @@ impl<B: Clone> Pool<B> {
         }
         if found.is_none() && ripe.ahead > 0 {
             // The one that has been there the longest.
-            let mut unripe: Vec<(u64, usize)> =
-                self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
+            let mut unripe: Vec<(u64, usize)> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| Some((b.as_ref().filter(|b| b.draining <= now)?.made, i)))
+                .collect();
             unripe.sort_unstable();
             found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
         }
@@ -405,7 +419,14 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(self.size()), used_to: 0, made, since: crate::host::now_ms() });
+        self.blocks[i] = Some(Block {
+            memory,
+            free: Ranges::new(self.size()),
+            used_to: 0,
+            made,
+            since: crate::host::now_ms(),
+            draining: 0,
+        });
         i
     }
 
@@ -451,6 +472,83 @@ impl<B: Clone> Pool<B> {
 
     fn blocks(&self) -> usize {
         self.blocks.iter().flatten().count()
+    }
+
+    /// The block being emptied, if any: the one that is until `now`, else
+    /// the block with the fewest bytes taken (under a quarter of it, and
+    /// not empty) whose bytes the other blocks have twice the free space
+    /// for, which is from here on left out by [`Pool::take_ripe`] for
+    /// [`DRAIN_MS`]. (Pieces resting count as taken.)
+    fn drain(&mut self, now: u64) -> Option<usize> {
+        let size = self.size();
+        if let Some(i) = self
+            .blocks
+            .iter()
+            .position(|b| b.as_ref().is_some_and(|b| b.draining > now))
+        {
+            return Some(i);
+        }
+        let free: u64 = self.blocks.iter().flatten().map(|b| b.free.1).sum();
+        let (taken, i) = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| Some((size - b.as_ref()?.free.1, i)))
+            .filter(|&(taken, _)| taken > 0 && taken < size / 4)
+            .min()?;
+        if free.saturating_sub(self.resting_bytes + (size - taken)) < 2 * taken {
+            return None;
+        }
+        self.blocks[i].as_mut()?.draining = now + DRAIN_MS;
+        Some(i)
+    }
+}
+
+/// How long a block being emptied is left out of what pieces are cut from
+/// ([`Pool::drain`]); after it, if textures still lie there, another block
+/// is chosen (or the same one again).
+const DRAIN_MS: u64 = 15_000;
+
+/// Whether thinly used texture blocks are emptied while the card's memory
+/// in use is over its budget (`VICTORY_POOL_COMPACT=1`; off by default):
+/// `crate::resource::let_go_idle` has the copies in such a block made anew
+/// elsewhere, and the block goes back to the card once they are gone.
+///
+/// A block goes back only when every texture in it is gone, and a texture a
+/// descriptor slot shows is never let go: with the card at 7,070 MB of a
+/// budget of 5,234 the sweep found 12,635 idle copies held so and let go 5,
+/// with 1,387 MB free in 54 blocks, 8 of them under a quarter used (run G,
+/// 2026-12-01, RTX 3050 6 GB). Not run on a card.
+pub(crate) fn compact() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_POOL_COMPACT"))
+}
+
+/// The card texture block being emptied ([`Pool::drain`]), choosing one if
+/// none is.
+pub(crate) fn draining() -> Option<usize> {
+    lock(&TEXTURES).drain(now())
+}
+
+/// The card texture block `texture` was cut from; `None`: an allocation of
+/// its own, or in the PC's memory.
+pub(crate) fn block_of(texture: &ID3D12Resource) -> Option<usize> {
+    let mut size = size_of::<*mut c_void>() as u32;
+    let mut held: *mut c_void = std::ptr::null_mut();
+    // SAFETY: private data set by `give_back_with` as an interface: a
+    // pointer of that size is written, with a reference of its own, which
+    // is given back here; the object is a `Reclaim`, alive meanwhile.
+    unsafe {
+        texture
+            .GetPrivateData(&KEY, &mut size, Some((&raw mut held).cast()))
+            .ok()?;
+        if held.is_null() {
+            return None;
+        }
+        let reclaim = &*held.cast::<Reclaim>();
+        let at = (!reclaim.pc).then_some(reclaim.piece.block);
+        release(held);
+        at
     }
 }
 
@@ -1072,6 +1170,38 @@ mod tests {
         assert_eq!(pool.resting_bytes, BLOCK / 4);
         pool.reclaim(REST, SPARE, false);
         assert_eq!(pool.resting_bytes, 0);
+    }
+
+    /// The thinnest block is left out of what pieces are cut from while it
+    /// is emptied, and is one again when the time is over.
+    #[test]
+    fn a_block_being_emptied_takes_no_new_pieces() {
+        let mut pool: Pool<u32> = Pool::new(8, 1 << 20);
+        let mut n = 0;
+        let mut make = || {
+            n += 1;
+            Some(n)
+        };
+        // Block 0 full, block 1 with one small piece.
+        let (a, ..) = pool.take(1 << 19, 1, 0, &mut make).unwrap();
+        let (b, ..) = pool.take(1 << 19, 1, 0, &mut make).unwrap();
+        let (thin, ..) = pool.take(1 << 16, 1, 0, &mut make).unwrap();
+        assert_eq!((a.block, b.block), (0, 0));
+        assert_eq!(thin.block, 1);
+        // Nowhere else for its bytes: not emptied.
+        assert_eq!(pool.drain(0), None);
+        // A third block half full, and block 1 thin again.
+        let (d, ..) = pool.take(1 << 19, 1, 0, &mut make).unwrap();
+        let (e, ..) = pool.take(1 << 19, 1, 0, &mut make).unwrap();
+        assert_eq!((d.block, e.block), (1, 2));
+        pool.blocks[1].as_mut().unwrap().free.give(d.start, d.len);
+        assert_eq!(pool.drain(0), Some(1));
+        assert_eq!(pool.drain(1), Some(1));
+        let (piece, ..) = pool.take(1 << 12, 1, 1, &mut make).unwrap();
+        assert_eq!(piece.block, 2);
+        // Over: pieces are cut from it again.
+        let (piece, ..) = pool.take(1 << 12, 1, DRAIN_MS + 1, &mut make).unwrap();
+        assert_eq!(piece.block, 1);
     }
 
     #[test]

@@ -3291,6 +3291,9 @@ impl State {
             // Slots whose texture's memory the runtime mapped, unmapped or
             // wrote since the last pass are due again.
             host.texture_slots_remapped(frame);
+            // And those whose host copy left a texture block being emptied
+            // (`VICTORY_POOL_COMPACT`).
+            host.texture_slots_moved(frame);
             if baking {
                 host.texture_slots_bake_written(frame);
             }
