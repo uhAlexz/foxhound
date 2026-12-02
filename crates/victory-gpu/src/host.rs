@@ -1529,6 +1529,9 @@ pub(crate) struct HostList {
     /// The upscaling (`crate::streamline`) recorded in the list, noted for
     /// the present after its submission; 0 for none.
     upscale: std::sync::atomic::AtomicU64,
+    /// With `VICTORY_CARD_TIMES=2`: what the list first draws into
+    /// ([`cardtime::pass`]); 0 until it sets targets.
+    pass: std::sync::atomic::AtomicU64,
     /// The copy of the colour without the interface (`crate::streamline`)
     /// recorded in the list, noted likewise; 0 for none.
     hudless: std::sync::atomic::AtomicU64,
@@ -5057,6 +5060,7 @@ impl Host {
                 indirect_run: Mutex::default(),
                 holding: std::sync::atomic::AtomicBool::new(false),
                 upscale: std::sync::atomic::AtomicU64::new(0),
+                pass: std::sync::atomic::AtomicU64::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 left_open: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
                 _alive: Counted::new(),
@@ -6782,6 +6786,7 @@ impl Host {
         let mut firsts = Vec::with_capacity(runs.len());
         // What each of `lists` is, for the card's times by kind ([`cardtime`]).
         let mut kinds: Vec<u8> = Vec::new();
+        let mut passes: Vec<u64> = Vec::new();
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
         // wait for the card and the copy-back have their own places on the
@@ -6858,6 +6863,10 @@ impl Host {
             }
             lists.push(list.list.cast().ok());
             kinds.push(cardtime::TITLE);
+            passes.resize(kinds.len(), 0);
+            if let Some(pass) = passes.last_mut() {
+                *pass = list.pass.load(Ordering::Relaxed);
+            }
         }
         batch.fill();
         stage.next("submit: the last refreshes");
@@ -6916,7 +6925,8 @@ impl Host {
             lists.push(Some(check));
             kinds.push(cardtime::CHECK);
         }
-        cardtime::mark(self, &mut lists, &kinds, &mut firsts);
+        passes.resize(kinds.len(), 0);
+        cardtime::mark(self, &mut lists, &kinds, &passes, &mut firsts);
         split.part(4);
         if publish {
             // Its fence value now, under the lock: what is sent later, by
@@ -7704,6 +7714,7 @@ impl HostList {
         let _resetting = crate::timeline::span("resetting a host list");
         self._alive.used();
         self.upscale.store(0, Ordering::Relaxed);
+        self.pass.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.deferred() = Deferred::default();
@@ -7779,6 +7790,20 @@ impl HostList {
     pub(crate) fn title_call(&self) {
         self.title_calls.fetch_add(1, Ordering::Relaxed);
         self.flush_indirect();
+    }
+
+    /// With `VICTORY_CARD_TIMES=2`: the list sets targets, the first of them
+    /// (or the depth, without colour) of this size; only the first time
+    /// since its reset is kept.
+    pub(crate) fn note_pass(&self, width: u64, height: u64, colours: usize, depth: bool) {
+        if self.pass.load(Ordering::Relaxed) == 0 {
+            self.pass.store(cardtime::pass(width, height, colours, depth), Ordering::Relaxed);
+        }
+    }
+
+    /// Whether [`HostList::note_pass`] has anything to keep.
+    pub(crate) fn wants_pass(&self) -> bool {
+        cardtime::passes() && self.pass.load(Ordering::Relaxed) == 0
     }
 
     /// The title calls recorded into the list so far.

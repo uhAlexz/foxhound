@@ -18,6 +18,12 @@
 //! on their own, fetches, tiles) or nothing. A title list's time holds the
 //! fills and copies of ours recorded into it.
 //!
+//! With `VICTORY_CARD_TIMES=2` every title list has a mark ahead of it, and
+//! its time is also added up by what the list first draws into
+//! ([`pass`], noted by `crate::draw`'s `set_targets`): the size of the
+//! first target and how many colour targets go with it. The ten that took
+//! the card longest are a second line.
+//!
 //! Cost: the lists made once ([`MOST`] of them on one allocator), and some
 //! lists more in each call to the queue (three for a submission of one
 //! run with a prelude).
@@ -58,14 +64,47 @@ static MARKS: OnceLock<Option<Marks>> = OnceLock::new();
 /// A mark sent: its place, the kind that follows it, when it was placed
 /// (milliseconds), and whether what ran before it is unknown (a submission
 /// went unmarked).
-type Mark = (usize, u8, u64, bool);
+type Mark = (usize, u8, u64, bool, u64);
+
+/// What a title list first draws into, in one word for [`by_pass`]: the
+/// first target's width and height, the colour targets, whether there is
+/// depth; never 0, which is a list that set no targets.
+pub(crate) fn pass(width: u64, height: u64, colours: usize, depth: bool) -> u64 {
+    1 << 63 | u64::from(depth) << 40 | (colours as u64 & 0xff) << 32 | (width & 0xffff) << 16 | height & 0xffff
+}
+
+fn pass_text(pass: u64) -> String {
+    if pass == 0 {
+        return "no targets (compute, copies)".to_owned();
+    }
+    let (width, height, colours) = (pass >> 16 & 0xffff, pass & 0xffff, pass >> 32 & 0xff);
+    match (colours, pass >> 40 & 1 != 0) {
+        (0, _) => format!("{width}x{height} depth only"),
+        (n, true) => format!("{width}x{height} {n} colour + depth"),
+        (n, false) => format!("{width}x{height} {n} colour"),
+    }
+}
+
+/// With `VICTORY_CARD_TIMES=2`: ticks and lists by [`pass`], since the last
+/// frame-rate line.
+static BY_PASS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
+
+fn by_pass(sums: &mut Vec<(u64, u64, u64)>, pass: u64, ticks: u64) {
+    match sums.iter_mut().find(|(of, ..)| *of == pass) {
+        Some(sum) => {
+            sum.1 += ticks;
+            sum.2 += 1;
+        }
+        None => sums.push((pass, ticks, 1)),
+    }
+}
 
 /// The marks not read yet, in the order they run; the next place; the last
-/// mark read (ticks, kind); whether a submission went unmarked since.
+/// mark read (ticks, kind, pass); whether a submission went unmarked since.
 struct Air {
     marks: VecDeque<Mark>,
     next: usize,
-    last: Option<(u64, u8)>,
+    last: Option<(u64, u8, u64)>,
     broken: bool,
 }
 
@@ -78,6 +117,13 @@ static SUMS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("VICTORY_CARD_TIMES"))
+}
+
+/// Whether every title list is marked and timed by what it draws into
+/// (`VICTORY_CARD_TIMES=2`).
+pub(crate) fn passes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_CARD_TIMES").is_ok_and(|v| v.trim() == "2"))
 }
 
 fn marks(host: &Host) -> Option<&'static Marks> {
@@ -94,11 +140,12 @@ fn marks(host: &Host) -> Option<&'static Marks> {
 
 /// Where marks go among lists of these kinds: before the first, before
 /// each whose kind differs from the one ahead of it, and behind the last.
-/// As (place among the lists, kind that follows).
-fn places(kinds: &[u8]) -> Vec<(usize, u8)> {
+/// With `each`, before every title list too. As (place among the lists,
+/// kind that follows).
+fn places(kinds: &[u8], each: bool) -> Vec<(usize, u8)> {
     let mut out = Vec::new();
     for (i, &kind) in kinds.iter().enumerate() {
-        if i == 0 || kinds[i - 1] != kind {
+        if i == 0 || kinds[i - 1] != kind || (each && kind == TITLE) {
             out.push((i, kind));
         }
     }
@@ -109,10 +156,17 @@ fn places(kinds: &[u8]) -> Vec<(usize, u8)> {
 }
 
 /// Puts the marks among a submission's `lists` (of `kinds`, one each), and
-/// moves `firsts`, where each run's lists start, with them. Under the
-/// submission lock, so the marks are in the order the card runs them.
-pub(super) fn mark(host: &Host, lists: &mut Vec<Option<ID3D12CommandList>>, kinds: &[u8], firsts: &mut [usize]) {
-    if !on() || kinds.len() != lists.len() {
+/// moves `firsts`, where each run's lists start, with them; `passes` has
+/// each list's [`pass`]. Under the submission lock, so the marks are in the
+/// order the card runs them.
+pub(super) fn mark(
+    host: &Host,
+    lists: &mut Vec<Option<ID3D12CommandList>>,
+    kinds: &[u8],
+    passes: &[u64],
+    firsts: &mut [usize],
+) {
+    if !on() || kinds.len() != lists.len() || passes.len() != lists.len() {
         return;
     }
     let Some(marks) = marks(host) else {
@@ -120,7 +174,7 @@ pub(super) fn mark(host: &Host, lists: &mut Vec<Option<ID3D12CommandList>>, kind
     };
     let mut air = AIR.lock().unwrap_or_else(|e| e.into_inner());
     read(marks, &mut air);
-    let places = places(kinds);
+    let places = places(kinds, self::passes());
     if air.marks.len() + places.len() > MOST {
         air.broken = true;
         SUMS[5].fetch_add(1, Ordering::Relaxed);
@@ -137,7 +191,8 @@ pub(super) fn mark(host: &Host, lists: &mut Vec<Option<ID3D12CommandList>>, kind
             let at = air.next;
             air.next = (at + 1) % MOST;
             let broken = std::mem::take(&mut air.broken);
-            air.marks.push_back((at, kind, now, broken));
+            let pass = passes.get(i).copied().unwrap_or(0);
+            air.marks.push_back((at, kind, now, broken, pass));
             with.push(Some(marks.lists[at].clone()));
         }
         if i < lists.len() {
@@ -156,7 +211,7 @@ pub(super) fn mark(host: &Host, lists: &mut Vec<Option<ID3D12CommandList>>, kind
 /// was dropped): what is around it is not counted.
 fn read(marks: &Marks, air: &mut Air) {
     let now = coarse_ms();
-    while let Some(&(at, kind, placed, broken)) = air.marks.front() {
+    while let Some(&(at, kind, placed, broken, pass)) = air.marks.front() {
         let slot = (marks.back + 8 * at) as *mut u64;
         // SAFETY: the mapping holds `MOST` tick counts; only the card writes
         // this one, once, and it is read whole.
@@ -173,11 +228,15 @@ fn read(marks: &Marks, air: &mut Air) {
         // before its place is taken anew.
         unsafe { slot.write_volatile(0) };
         air.marks.pop_front();
-        if let Some((before, was)) = air.last.filter(|_| !broken) {
-            SUMS[usize::from(was)].fetch_add(ticks.saturating_sub(before), Ordering::Relaxed);
+        if let Some((before, was, of)) = air.last.filter(|_| !broken) {
+            let took = ticks.saturating_sub(before);
+            SUMS[usize::from(was)].fetch_add(took, Ordering::Relaxed);
+            if was == TITLE && passes() {
+                by_pass(&mut BY_PASS.lock().unwrap_or_else(|e| e.into_inner()), of, took);
+            }
         }
         SUMS[4].fetch_add(1, Ordering::Relaxed);
-        air.last = Some((ticks, kind));
+        air.last = Some((ticks, kind, pass));
     }
 }
 
@@ -202,6 +261,22 @@ pub(super) fn line(frames: f64) {
         ms(sums[3]),
         sums[4] as f64 / frames,
         sums[5],
+    );
+    if !passes() {
+        return;
+    }
+    let mut by = std::mem::take(&mut *BY_PASS.lock().unwrap_or_else(|e| e.into_inner()));
+    by.sort_unstable_by_key(|&(_, ticks, _)| std::cmp::Reverse(ticks));
+    let most: Vec<String> = by
+        .iter()
+        .take(10)
+        .map(|&(pass, ticks, lists)| format!("{:.1} ms in {:.1} lists into {}", ms(ticks), lists as f64 / frames, pass_text(pass)))
+        .collect();
+    tracing::info!(
+        "the card's time per frame in the title's lists by what each first draws into (VICTORY_CARD_TIMES=2; a list may go on \
+         to other targets): {}; {} kinds in all",
+        most.join(", "),
+        by.len(),
     );
 }
 
@@ -243,11 +318,32 @@ mod tests {
     /// A mark ahead of each change of kind and one behind the last list.
     #[test]
     fn marks_stand_where_the_kind_changes() {
-        assert_eq!(places(&[]), []);
-        assert_eq!(places(&[TITLE]), [(0, TITLE), (1, END)]);
+        assert_eq!(places(&[], false), []);
+        assert_eq!(places(&[TITLE], false), [(0, TITLE), (1, END)]);
         assert_eq!(
-            places(&[PRELUDE, TITLE, TITLE, PRELUDE, TITLE, CHECK]),
+            places(&[PRELUDE, TITLE, TITLE, PRELUDE, TITLE, CHECK], false),
             [(0, PRELUDE), (1, TITLE), (3, PRELUDE), (4, TITLE), (5, CHECK), (6, END)]
         );
+    }
+
+    /// With `VICTORY_CARD_TIMES=2` every title list has its own mark, and
+    /// its time goes to what it first draws into.
+    #[test]
+    fn each_title_list_is_marked_and_summed_by_its_pass() {
+        assert_eq!(
+            places(&[PRELUDE, TITLE, TITLE, CHECK, CHECK], true),
+            [(0, PRELUDE), (1, TITLE), (2, TITLE), (3, CHECK), (5, END)]
+        );
+        let (shadows, scene) = (pass(2048, 2048, 0, true), pass(960, 540, 4, true));
+        assert!(shadows != 0 && shadows != scene && scene != pass(960, 540, 4, false));
+        assert_eq!(pass_text(shadows), "2048x2048 depth only");
+        assert_eq!(pass_text(scene), "960x540 4 colour + depth");
+        assert_eq!(pass_text(pass(1920, 1080, 1, false)), "1920x1080 1 colour");
+        assert_eq!(pass_text(0), "no targets (compute, copies)");
+        let mut sums = Vec::new();
+        by_pass(&mut sums, shadows, 5);
+        by_pass(&mut sums, scene, 7);
+        by_pass(&mut sums, shadows, 1);
+        assert_eq!(sums, [(shadows, 6, 2), (scene, 7, 1)]);
     }
 }
