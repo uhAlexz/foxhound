@@ -1645,6 +1645,13 @@ impl State {
             crate::capture::note_target(record.resource);
             Some((texture, record))
         });
+        if list.wants_pass()
+            && let Some(first) = views.iter().find_map(|(texture, _)| *texture).or(dsv.as_ref().map(|(texture, _)| *texture))
+        {
+            // SAFETY: a live host texture.
+            let desc = unsafe { first.GetDesc() };
+            list.note_pass(desc.Width, u64::from(desc.Height), views.len(), dsv.is_some());
+        }
         let now = (keys, dsv.as_ref().map(|(texture, record)| (texture.as_raw() as usize, record.key())));
         static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *CACHE.get_or_init(|| std::env::var("VICTORY_BIND_CACHE").map_or(true, |v| v != "0"))
