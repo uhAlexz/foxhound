@@ -123,6 +123,14 @@ impl Made {
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+impl Drop for HostHeap {
+    fn drop(&mut self) {
+        if !self.sampler {
+            crate::reads::heap_gone(self.id);
+        }
+    }
+}
+
 pub(crate) struct HostHeap {
     /// Identity of this host heap instance, checked by [`release`] so a stale
     /// list resetting after a title heap was replaced at the same address does
@@ -3287,6 +3295,30 @@ impl HostHeap {
         let mut textures = self.queue(super::queue_site::MADE_DUE);
         for &slot in &slots {
             textures.changed(slot, frame, frame + 1);
+        }
+        slots.len()
+    }
+
+    /// Title slot `index` is held back as unread and leaves the texture
+    /// queue until a shader reads it ([`crate::reads::park`]).
+    pub(crate) fn texture_slot_park(&self, index: u32) {
+        crate::reads::park(self.id, index);
+    }
+
+    /// With `VICTORY_READ_TRACKING=1`: the slots held back as unread that a
+    /// shader read since are due again ([`crate::reads::park`]). Returns
+    /// how many.
+    pub(crate) fn texture_slots_read_again(&self, frame: u64) -> usize {
+        if self.sampler || !crate::reads::on() {
+            return 0;
+        }
+        let slots = crate::reads::read_again(self.id);
+        if slots.is_empty() {
+            return 0;
+        }
+        let mut textures = self.queue(super::queue_site::MADE_DUE);
+        for &slot in &slots {
+            textures.changed(slot, frame, frame);
         }
         slots.len()
     }

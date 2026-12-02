@@ -12,6 +12,15 @@
 //! held so, the card over its budget). A read between the copy and the
 //! clear is missed: a slot counts as unread only after [`UNREAD`] samples
 //! without one.
+//!
+//! Samples are counted for this only while the title draws its world: one
+//! in which far fewer slots were read than usual (a map or a menu open, a
+//! loading screen) ages no slot ([`CLOCK`]). And a slot held back as unread
+//! leaves the texture queue until a shader reads it again ([`park`]). (Run
+//! of 1 Dec, the first with tracking at work: two samples of 61 and 65
+//! slots read among ones of 4,000 to 11,000 were followed by 300,000
+//! textures made null, and the queue held 80,000 due slots looked at again
+//! and again, the oldest new texture 2,360 frames late.)
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering::Relaxed};
@@ -35,6 +44,67 @@ pub(crate) fn on() -> bool {
 /// since the start the slots made null for want of reads while the card
 /// was full and those left waiting so.
 pub(crate) static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// The samples that age slots: those in which the title drew its world.
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// The slots read in a sample lately, 16 times over (a running mean).
+static USUAL: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a sample with `read` slots read ages the slots: not one with
+/// under a quarter of the `usual` (16 times over) reads. Returns the new
+/// `usual` with it; a quiet sample lowers that by a 32nd only, so a menu
+/// does not become the usual, and a place with a fifth of the reads of the
+/// one before does within a quarter of a minute.
+fn ages(read: u64, usual: u64) -> (bool, u64) {
+    if usual == 0 {
+        return (true, read * 16);
+    }
+    if read * 64 < usual {
+        return (false, usual - usual / 32);
+    }
+    (true, usual - usual / 16 + read)
+}
+
+/// The slots held back as unread ([`park`]), each with its heap.
+static PARKED: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+
+/// Slot `slot` of the host heap `heap` was held back as unread and left the
+/// texture queue: [`read_again`] hands it back once a shader reads it.
+pub(crate) fn park(heap: u64, slot: u32) {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).push((heap, slot));
+}
+
+/// The parked slots of the host heap `heap` a shader read since: taken out
+/// of the parked ones, for that heap's texture queue to hold as due again.
+/// Those of other heaps stay parked for their own.
+pub(crate) fn read_again(heap: u64) -> Vec<u32> {
+    let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+    if parked.is_empty() {
+        return Vec::new();
+    }
+    parked.sort_unstable();
+    parked.dedup();
+    read_of(&mut parked, heap, |slot| unread_samples(slot).is_none_or(|n| n < UNREAD))
+}
+
+/// The host heap `heap` is gone: its parked slots with it.
+pub(crate) fn heap_gone(heap: u64) {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(of, _)| of != heap);
+}
+
+/// Takes out of `parked` the slots of `heap` that `read` says were read.
+fn read_of(parked: &mut Vec<(u64, u32)>, heap: u64, read: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut again = Vec::new();
+    parked.retain(|&(of, slot)| {
+        let read = of == heap && read(slot);
+        if read {
+            again.push(slot);
+        }
+        !read
+    });
+    again
+}
 
 struct Reads {
     card: ID3D12Resource,
@@ -150,14 +220,15 @@ pub(crate) fn tick() {
                 return;
             }
             let seen = std::slice::from_raw_parts(r.seen, SLOTS as usize);
-            let sample = COUNTS[0].fetch_add(1, Relaxed) + 1;
-            let now = stamp(sample);
+            COUNTS[0].fetch_add(1, Relaxed);
+            let read = seen.iter().filter(|&&s| s != 0).count() as u64;
+            let (ages, usual) = ages(read, USUAL.load(Relaxed));
+            USUAL.store(usual, Relaxed);
+            let now = stamp(if ages { CLOCK.fetch_add(1, Relaxed) + 1 } else { CLOCK.load(Relaxed) });
             let last = last();
-            let mut read = 0;
             for (at, &s) in seen.iter().enumerate() {
                 if s != 0 {
                     last[at].store(now, Relaxed);
-                    read += 1;
                 }
             }
             COUNTS[1].store(read, Relaxed);
@@ -184,14 +255,14 @@ pub(crate) fn tick() {
     }
 }
 
-/// Samples since a shader last read heap slot `slot` (all of them if none
-/// did). None while tracking is off or has fewer than [`UNREAD`] + 1
-/// samples.
+/// Samples that age slots ([`CLOCK`]) since a shader last read heap slot
+/// `slot` (all of them if none did). None while tracking is off or has
+/// fewer than [`UNREAD`] + 1 of them.
 pub(crate) fn unread_samples(slot: u32) -> Option<u64> {
     if !on() {
         return None;
     }
-    let sample = COUNTS[0].load(Relaxed);
+    let sample = CLOCK.load(Relaxed);
     if sample <= UNREAD {
         return None;
     }
@@ -201,4 +272,39 @@ pub(crate) fn unread_samples(slot: u32) -> Option<u64> {
     } else {
         u64::from(stamp(sample).wrapping_sub(last))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_with_few_reads_ages_no_slot() {
+        let (aged, usual) = ages(8000, 0);
+        assert!(aged && usual == 8000 * 16);
+        // A menu: 61 slots read against 8,000.
+        assert_eq!(ages(61, usual), (false, usual - usual / 32));
+        // A place that stays at a fifth of the reads becomes the usual.
+        let mut settling = usual;
+        let quiet = (0..16).take_while(|_| {
+            let (aged, next) = ages(1600, settling);
+            settling = next;
+            !aged
+        });
+        assert!((1..16).contains(&quiet.count()));
+        // A quieter place still counts, and moves the usual.
+        let (aged, less) = ages(4000, usual);
+        assert!(aged && less < usual && less > 4000 * 16);
+        assert_eq!(ages(0, 0), (true, 0));
+    }
+
+    #[test]
+    fn a_parked_slot_is_handed_back_to_its_own_heap_only() {
+        let mut parked = vec![(1, 7), (2, 7), (1, 9)];
+        assert!(read_of(&mut parked, 3, |_| true).is_empty());
+        assert_eq!(read_of(&mut parked, 2, |slot| slot == 7), [7]);
+        assert_eq!(parked, [(1, 7), (1, 9)]);
+        assert_eq!(read_of(&mut parked, 1, |slot| slot == 9), [9]);
+        assert_eq!(parked, [(1, 7)]);
+    }
 }
