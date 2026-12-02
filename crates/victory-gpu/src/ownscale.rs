@@ -454,6 +454,25 @@ fn motion_of(host: &crate::host::HostList, up: &Upscale) -> Option<(ID3D12Resour
     Some((texture, format, [size[0].min(desc.Width as u32).max(1), size[1].min(desc.Height).max(1)]))
 }
 
+/// The frames recorded over time and those of them that read nothing of
+/// the frames before (the first, and each the title asks a reset for);
+/// told once at the first and then every 600.
+fn over_time_counted(alone: bool, vectors_format: u32, vectors_size: [u32; 2]) {
+    static FRAMES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+    let frames = FRAMES[0].fetch_add(1, Relaxed) + 1;
+    let alone = FRAMES[1].fetch_add(u64::from(alone), Relaxed) + u64::from(alone);
+    if frames == 1 || frames.is_multiple_of(600) {
+        tracing::info!(
+            frames,
+            alone,
+            vectors_format,
+            ?vectors_size,
+            "our own upscaling over time (VICTORY_OWN_UPSCALE=3): frames recorded with the frame before read, and those of them that read this frame alone \
+             (the first, and each the title asks a reset for)"
+        );
+    }
+}
+
 /// The format views of `resource` name: the title's where its host copy
 /// is typeless, else the host copy's.
 fn format_of(resource: crate::object::This, texture: &ID3D12Resource) -> (u32, D3D12_RESOURCE_DESC) {
@@ -555,6 +574,7 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
             let written = kept.turn.map_or(0, |turn| 1 - turn);
             let read = 1 - written;
             let fresh = if kept.turn.is_none() || camera.reset { 1.0 } else { 0.1 };
+            over_time_counted(fresh >= 1.0, *vectors_format, *vectors_size);
             let plain = |texture: &ID3D12Resource, format: DXGI_FORMAT, at: u32| {
                 device.CreateShaderResourceView(
                     texture,
@@ -620,8 +640,9 @@ fn record(host: &crate::host::HostList, up: &Upscale) -> Result<(), &'static str
             output_format = to_format,
             jitter = ?camera.jitter,
             jitter_counted = jitter_sign(),
-            "our own upscaling recorded in place of the title's FidelityFX (VICTORY_OWN_UPSCALE=1 or VICTORY_FSR_SMALL_SCENE=3): a linear filter, nothing \
-             over time"
+            over_time = moved.is_some(),
+            "our own upscaling recorded in place of the title's FidelityFX (VICTORY_OWN_UPSCALE=1 or VICTORY_FSR_SMALL_SCENE=3): a linear filter; over_time tells whether \
+             the frame before is read as well (VICTORY_OWN_UPSCALE=3)"
         );
     }
     Ok(())
