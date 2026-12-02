@@ -22,7 +22,9 @@
 //! its time is also added up by what the list first draws into
 //! ([`pass`], noted by `crate::draw`'s `set_targets`): the size of the
 //! first target and how many colour targets go with it. The ten that took
-//! the card longest are a second line.
+//! the card longest are a second line. A list that sets no targets is told
+//! by what of the title's it holds instead ([`no_targets`]): dispatches,
+//! copies, both or neither.
 //!
 //! Cost: the lists made once ([`MOST`] of them on one allocator), and some
 //! lists more in each call to the queue (three for a submission of one
@@ -73,9 +75,26 @@ pub(crate) fn pass(width: u64, height: u64, colours: usize, depth: bool) -> u64 
     1 << 63 | u64::from(depth) << 40 | (colours as u64 & 0xff) << 32 | (width & 0xffff) << 16 | height & 0xffff
 }
 
+/// A title list that set no targets, by what of the title's it holds:
+/// dispatches (1), copies (2), both or neither. With neither, what the card
+/// ran in it is ours alone (fills and copies recorded into it) or nothing.
+pub(crate) fn no_targets(dispatches: u64, copies: u64) -> u64 {
+    NO_TARGETS[0].fetch_add(dispatches, Ordering::Relaxed);
+    NO_TARGETS[1].fetch_add(copies, Ordering::Relaxed);
+    u64::from(dispatches != 0) | u64::from(copies != 0) << 1
+}
+
+/// The title's dispatches and copies in lists without targets
+/// ([`no_targets`]), since the last frame-rate line.
+static NO_TARGETS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 fn pass_text(pass: u64) -> String {
-    if pass == 0 {
-        return "no targets (compute, copies)".to_owned();
+    match pass {
+        0 => return "no targets and nothing of the title's but state (what ran is ours, or nothing)".to_owned(),
+        1 => return "no targets, the title's dispatches".to_owned(),
+        2 => return "no targets, the title's copies".to_owned(),
+        3 => return "no targets, the title's dispatches and copies".to_owned(),
+        _ => {}
     }
     let (width, height, colours) = (pass >> 16 & 0xffff, pass & 0xffff, pass >> 32 & 0xff);
     match (colours, pass >> 40 & 1 != 0) {
@@ -274,9 +293,12 @@ pub(super) fn line(frames: f64) {
         .collect();
     tracing::info!(
         "the card's time per frame in the title's lists by what each first draws into (VICTORY_CARD_TIMES=2; a list may go on \
-         to other targets): {}; {} kinds in all",
+         to other targets): {}; {} kinds in all; in the lists without targets {:.0} dispatches and {:.0} copies of the title's a frame \
+         (as submitted, the times as the card ran them)",
         most.join(", "),
         by.len(),
+        NO_TARGETS[0].swap(0, Ordering::Relaxed) as f64 / frames,
+        NO_TARGETS[1].swap(0, Ordering::Relaxed) as f64 / frames,
     );
 }
 
@@ -339,7 +361,12 @@ mod tests {
         assert_eq!(pass_text(shadows), "2048x2048 depth only");
         assert_eq!(pass_text(scene), "960x540 4 colour + depth");
         assert_eq!(pass_text(pass(1920, 1080, 1, false)), "1920x1080 1 colour");
-        assert_eq!(pass_text(0), "no targets (compute, copies)");
+        assert!(pass_text(0).starts_with("no targets and nothing of the title's"));
+        assert_eq!(no_targets(3, 0), 1);
+        assert_eq!(no_targets(0, 2), 2);
+        assert_eq!(no_targets(1, 1), 3);
+        assert_eq!(no_targets(0, 0), 0);
+        assert_eq!(pass_text(3), "no targets, the title's dispatches and copies");
         let mut sums = Vec::new();
         by_pass(&mut sums, shadows, 5);
         by_pass(&mut sums, scene, 7);
