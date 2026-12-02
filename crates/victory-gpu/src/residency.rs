@@ -186,6 +186,7 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
     let video = crate::host::host().and_then(|h| h.video_memory_groups());
     let [card, shared] = video.unwrap_or_default();
     let window = crate::shadow::window_ledger();
+    let ahead = crate::ahead::census();
     tracing::info!(
         frame = crate::frame::current(),
         ram_total_mib = status.ullTotalPhys >> 20,
@@ -253,6 +254,15 @@ pub(crate) fn log_memory(when: &str, every_ms: u64) {
         shared_copies_made_mib = crate::host::MADE[3].load(Ordering::Relaxed) >> 20,
         small_copies_made = crate::shadow::SMALL_MADE[0].load(Ordering::Relaxed),
         small_copies_asked_kib = crate::shadow::SMALL_MADE[1].load(Ordering::Relaxed) >> 10,
+        ahead_in_store = ahead[0],
+        ahead_in_store_card = ahead[1],
+        ahead_taken = ahead[2],
+        ahead_taken_card = ahead[3],
+        ahead_taken_title_copies = crate::host::AHEAD_TAKEN_BY[0].load(Ordering::Relaxed),
+        ahead_taken_host = crate::host::AHEAD_TAKEN_BY[1].load(Ordering::Relaxed),
+        ahead_taken_other = crate::host::AHEAD_TAKEN_BY[2].load(Ordering::Relaxed)
+            + crate::host::AHEAD_TAKEN_BY[3].load(Ordering::Relaxed)
+            + crate::host::AHEAD_TAKEN_BY[4].load(Ordering::Relaxed),
         shared_alive_title_copies_mib = crate::sharedlive::ALIVE[0][1].load(Ordering::Relaxed) >> 20,
         shared_alive_host_mib = crate::sharedlive::ALIVE[1][1].load(Ordering::Relaxed) >> 20,
         shared_alive_mirror_mib = crate::sharedlive::ALIVE[2][1].load(Ordering::Relaxed) >> 20,

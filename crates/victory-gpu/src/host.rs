@@ -942,6 +942,11 @@ pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 4] = [
 /// For the memory line: against what is alive, they show what was let go.
 pub(crate) static MADE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
+/// Buffers made ahead (`crate::ahead`) handed out by [`Host::shared_buffer`]
+/// since the start, by who asked (`crate::sharedlive::kind`): the title's
+/// copies are one asker among several. For the memory line.
+pub(crate) static AHEAD_TAKEN_BY: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
 /// What of that is alive now, for the memory line (`MADE` counts what was
 /// ever made: 42,607 upload buffers, 77.9 GB, in five minutes of run 60,
 /// and nothing said how many were alive): host lists; the lists' scratch
@@ -11824,6 +11829,7 @@ impl Host {
         if size == crate::ahead::SIZE
             && let Some(made) = crate::ahead::shared()
         {
+            AHEAD_TAKEN_BY[crate::sharedlive::kind(std::panic::Location::caller().file())].fetch_add(1, Ordering::Relaxed);
             return Some(made);
         }
         self.shared_buffer_now(size)

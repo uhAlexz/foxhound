@@ -102,6 +102,17 @@ pub(crate) fn card() -> Option<ID3D12Resource> {
     Some(made.0)
 }
 
+/// For the memory line: buffers in store now (the CPU maps, on the card) and taken since
+/// the start (the same two).
+pub(crate) fn census() -> [usize; 4] {
+    [
+        SHARED.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        CARD.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        TAKEN[0].load(Ordering::Relaxed),
+        TAKEN[1].load(Ordering::Relaxed),
+    ]
+}
+
 fn fill() {
     #[cfg(windows)]
     {
