@@ -972,6 +972,7 @@ extern "system" fn copy_buffer_region(
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
     {
+        list.note_work(1);
         buffer_copy(this, list, to, from, len as usize);
     }
     #[cfg(not(windows))]
@@ -1004,6 +1005,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         let Some(list) = host_list(this) else {
             return;
         };
+        list.note_work(1);
         crate::resource::copied_by_level(&[dst, src]);
         if let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
@@ -1103,6 +1105,7 @@ extern "system" fn copy_texture_region(
         else {
             return;
         };
+        list.note_work(1);
         crate::resource::copied_by_level(&[dst.resource, src.resource]);
         let Some(to) = crate::resource::host_resource(dst.resource) else {
             // Texture to buffer: a read back. The list copies the texels

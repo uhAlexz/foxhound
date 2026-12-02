@@ -1537,6 +1537,10 @@ pub(crate) struct HostList {
     /// With `VICTORY_CARD_TIMES=2`: what the list first draws into
     /// ([`cardtime::pass`]); 0 until it sets targets.
     pass: std::sync::atomic::AtomicU64,
+    /// With `VICTORY_CARD_TIMES=2`: the title's dispatches and copies
+    /// recorded into the list since its reset, for a list that sets no
+    /// targets ([`cardtime::no_targets`]).
+    work: [std::sync::atomic::AtomicU64; 2],
     /// The copy of the colour without the interface (`crate::streamline`)
     /// recorded in the list, noted likewise; 0 for none.
     hudless: std::sync::atomic::AtomicU64,
@@ -5066,6 +5070,7 @@ impl Host {
                 holding: std::sync::atomic::AtomicBool::new(false),
                 upscale: std::sync::atomic::AtomicU64::new(0),
                 pass: std::sync::atomic::AtomicU64::new(0),
+                work: Default::default(),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 left_open: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
                 _alive: Counted::new(),
@@ -6871,6 +6876,9 @@ impl Host {
             passes.resize(kinds.len(), 0);
             if let Some(pass) = passes.last_mut() {
                 *pass = list.pass.load(Ordering::Relaxed);
+                if *pass == 0 && cardtime::passes() {
+                    *pass = cardtime::no_targets(list.work[0].load(Ordering::Relaxed), list.work[1].load(Ordering::Relaxed));
+                }
             }
         }
         batch.fill();
@@ -7720,6 +7728,8 @@ impl HostList {
         self._alive.used();
         self.upscale.store(0, Ordering::Relaxed);
         self.pass.store(0, Ordering::Relaxed);
+        self.work[0].store(0, Ordering::Relaxed);
+        self.work[1].store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.deferred() = Deferred::default();
@@ -7803,6 +7813,14 @@ impl HostList {
     pub(crate) fn note_pass(&self, width: u64, height: u64, colours: usize, depth: bool) {
         if self.pass.load(Ordering::Relaxed) == 0 {
             self.pass.store(cardtime::pass(width, height, colours, depth), Ordering::Relaxed);
+        }
+    }
+
+    /// With `VICTORY_CARD_TIMES=2`: a dispatch (0) or a copy (1) of the
+    /// title's is recorded into the list.
+    pub(crate) fn note_work(&self, what: usize) {
+        if cardtime::passes() {
+            self.work[what].fetch_add(1, Ordering::Relaxed);
         }
     }
 
